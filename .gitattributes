@@ -1,0 +1,5 @@
+*.ttf binary
+
+# 保留原始第三方源码及许可证的空白格式。
+components/esp_lcd_axs15260/** whitespace=-blank-at-eol,-blank-at-eof
+simulator/third_party/** whitespace=-blank-at-eol,-blank-at-eof

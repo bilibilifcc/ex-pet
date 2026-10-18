@@ -1,0 +1,12 @@
+idf_component_register(
+    SRCS "main.cpp" "storage.c" "usb_msc.c" "transport.cpp" "axs15260_6_2in_lcd.c" "../common/lyrics_ui.cpp"
+    INCLUDE_DIRS "." "../common"
+    REQUIRES esp_lcd esp_lcd_axs15260 esp_lvgl_port lvgl json fatfs sdmmc
+        esp_driver_sdmmc esp_driver_gpio esp_driver_i2c esp_driver_usb_serial_jtag esp_psram esp_timer
+        usb espressif__tinyusb)
+target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)
+
+# 与板级驱动使用同一 TinyUSB 版本；本工程只启用 HS MSC。
+idf_component_get_property(tusb_lib espressif__tinyusb COMPONENT_LIB)
+target_include_directories(${tusb_lib} PUBLIC "${CMAKE_CURRENT_LIST_DIR}/tusb")
+target_sources(${tusb_lib} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/tusb/usb_descriptors.c")

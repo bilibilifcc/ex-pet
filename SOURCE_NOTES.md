@@ -1,0 +1,11 @@
+# 来源与移植范围
+
+- `main/axs15260_6_2in_lcd.c/.h`、`main/lcd_panel.h`、`components/esp_lcd_axs15260`：从用户原有 `D:\Codes\LyricsScreen\esp32-p4-c5-aibox` 复制，保留原驱动和许可头，不修改原工程。
+- `main/storage.c`：根据 `D:\Codes\LyricsScreen\esp32-p4xc5-aibox-drivers\main\sd_scanner.c/.h` 和 README 中已经确认的 SDMMC Slot 0 引脚、LDO4 供电重新组织；不包含原有全盘扫描、Hosted 控制器 workaround 或 C5 首刷行为。
+- `common/lyrics_ui.cpp`、`common/karaoke_timing.h`、`sdcard/fonts`：从之前的 `esp32-p4-c5-aibox/simulator` 移植。UI 移除 Windows 专用线程与文件路径，向固件开放数据接入；字体资源不嵌入固件。
+- `tools/lyrics_host`：复制已有 Windows 媒体会话和 QQ 缓存服务，实现仍在本地运行。QRC 解码模块源自 MIT 授权的 LRC-GET，具体来源、版本和 LICENSE 保留在 `vendor/qrc`。
+- `simulator/third_party`：原有 cJSON 副本，许可证保留在该目录。固件直接使用 ESP-IDF 自带 cJSON。
+- LVGL 和 esp_lvgl_port 通过组件管理器获取，版本和校验由 `dependencies.lock` 固定。
+- USB MSC 使用与板级驱动相同的 TinyUSB 0.21.0~1。HS PHY 初始化参考原驱动 `main/usb_screen/app_usb.c`；标准 MSC 描述符参考本机 ESP-IDF 5.5.4 的 `examples/peripherals/usb/device/tusb_msc`。块设备读写及独占交接为本工程实现，未复用原驱动的 Flash assets 分区或向卡写入预置内容。
+
+原有两个参考工程均保持原状态，本工程不依赖其源文件路径。只有电脑预览构建继续使用现有 `D:\Codes\Lvglsim` 的 LVGL 源码；如移动机器，应通过 CMake 的 `LVGL_SOURCE_DIR` 指定新的位置，并更新本机工具入口路径。
