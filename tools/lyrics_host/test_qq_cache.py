@@ -42,6 +42,28 @@ class QQCacheTests(unittest.TestCase):
         second = self.provider.search("测试歌曲")
         self.assertEqual(second[0]["qrc_lines"][0]["text"], "修改后的原创测试")
 
+    def test_translation_sidecar_and_independent_invalidation(self):
+        translation = self.file.with_name(self.file.name[:-7] + "_qmts.qrc")
+        roma = self.file.with_name(self.file.name[:-7] + "_qmRoma.qrc")
+        translation.write_text("[00:00.00]中文测试\n[00:01.00]//", encoding="utf-8")
+        roma.write_text("[00:00.00]不应读取音译", encoding="utf-8")
+        first = self.provider.search("测试歌曲")
+        self.assertEqual(first[0]["translation_lines"][0]["text"], "中文测试")
+        self.assertNotIn("不应读取音译", str(first))
+        translation.write_text("[00:00.00]翻译已更新", encoding="utf-8")
+        self.provider.scan(force=True)
+        second = self.provider.search("测试歌曲")
+        self.assertEqual(second[0]["translation_lines"][0]["text"], "翻译已更新")
+        translation.unlink()
+        self.provider.scan(force=True)
+        self.assertEqual(self.provider.search("测试歌曲")[0]["translation_lines"], [])
+
+    def test_corrupt_translation_keeps_original(self):
+        self.file.with_name(self.file.name[:-7] + "_qmts.qrc").write_bytes(b"bad")
+        result = self.provider.search("测试歌曲")[0]
+        self.assertEqual(result["qrc_lines"][0]["text"], "原创")
+        self.assertEqual(result["translation_lines"], [])
+
     def test_does_not_fallback_to_unrelated_cache(self):
         self.assertEqual(self.provider.search("完全不相关的歌", "另一个人"), [])
 

@@ -28,4 +28,56 @@
 
 加入 PySide6 GUI，依赖在项目 `.venv` 安装，未修改板上固件。Python 测试共8项通过，新增覆盖真实后台线程的连接/时间轴同步/断开/关闭释放、字体缺失时不发时间轴，以及复用已有媒体服务。两个8秒 GUI 实际运行均连接 COM7 成功并显示字体就绪和歌词状态，正常退出无异常。已检查窗口截图 `.cache/gui-preview.png`；日志 `.cache/gui-test.log` 无错误。旧后台 CLI 已停止，改由 GUI 管理同步。
 
+## 仿真封面、滚动与专辑主题色
+
+- 本地媒体服务测试21项通过，同步与 GUI 测试8项通过。新增封面接口、指纹稳定、切歌清除、迟到结果拒绝、过期ID与格式/尺寸限制检查。
+- CTest六个目标通过，新增高斯卷积、真实WIC解码裁切与色序、专辑主色及亮度/中性色回退检查。
+- 真实播放预览确认清晰封面、模糊背景、逐字高亮和歌曲色调。5秒内32次状态刷新只下载处理一张封面；截图在 `.cache/artwork-theme.bmp`，摘要在 `.cache/artwork-theme-report.json`。
+- 固定暂停时间轴对比100ms和4000ms截图，确认艺术家、上下文长歌词、无逐字时间的当前长句均产生横向滚动；结果在 `.cache/scroll-check.json`。
+- 模拟红封面→蓝封面→损坏图片→无封面→红封面的实际仿真运行通过，4次封面请求、4次显示切换、1次清除，主题色随图片更新；结果在 `.cache/artwork-switch.json`。
+- ESP-IDF 5.5.4 固件兼容构建成功。此处为先前仅仿真阶段的记录；后续上板结果见下节。
+- 仿真卡片后续收窄至260像素，216像素封面上、左、右留白均22像素，歌词区宽898像素；真实播放截图 `.cache/narrow-card.bmp` 已检查，文字和进度条布局正常。
+
 构建与检查日志保存在 `.cache/firmware-build.log`、`.cache/build-entry-check.log`、`.cache/preview-check.log`，媒体读取摘要保存在 `.cache/live-api-result.json`。预览截图为 `.cache/preview-state.bmp` 和 `.cache/live-state.bmp`。
+
+## P4 封面移植与实机验证（2026-10-18）
+
+- ESP-IDF 5.5.4 构建成功，固件879,216字节；COM7烧录三个分区的哈希均验证通过，目标保持 P4 v1.3。日志 `.cache/artwork-port-build.log`、`.cache/artwork-port-flash.log`。
+- 封面、暗化模糊背景、专辑主色、260像素侧栏及长文本滚动使用共用界面。电脑预处理 RGB565，小图背景在 P4 放大，未改 SD 卡内容。
+- 实机字体/SD就绪；真实 QQ 音乐封面与背景共165,632字节，传输1.062秒，提交与后续20次歌词同步均获确认。加载后 PSRAM 空闲12,598,820字节，报告 `.cache/artwork-device-report.json`。实际屏幕的色彩、滚动观感仍需用户现场验收。
+- 实机拒绝错误歌曲、错误总长度、乱序偏移、无效Base64、未完整提交和CRC不符；恢复有效图片后连续清除/重传5次，PSRAM空闲保持12,594,956字节，未持续下降。报告 `.cache/artwork-device-validation.json`。
+- Python共32项（11项同步/GUI/图片处理与21项本地媒体服务）通过；CTest六项目标通过，日志 `.cache/artwork-port-native.log`。
+- 新 GUI 实际连接 COM7 运行9秒，34次状态更新中33次确认图片ID，字体与SD就绪，无重连。报告 `.cache/artwork-gui-report.json`，截图 `.cache/artwork-gui.png`；验证后已重新打开正常同步助手。
+
+## 上位机歌词时间调整（2026-10-18）
+
+- GUI 新增前移、滞后、归零与步长选择（100/500/1000毫秒），全局范围±60秒，QSettings自动保存，预览即时更新。
+- 后台线程将手动偏移叠加到媒体源偏移后发送；不改变原始歌词、播放进度和时间轴ID，调整不触发整曲或封面重传。固件无需变更。
+- Python同步/GUI测试12项通过，覆盖前移/滞后方向、归零、步长、上下限、保存恢复、预览行切换及后台发送状态。
+- 实际 GUI 连接 COM7 验证0、+100、-500毫秒的同步帧均获开发板确认，窗口1020×730布局正常。报告 `.cache/offset-gui-report.json`，截图 `.cache/offset-gui.png`。
+
+## 中外双语仿真（2026-10-18）
+
+- 增加中文、外语原文、同时三种模式；QQ缓存中的原文/翻译按时间戳对齐，音译未接入。翻译缓存增删与修改会使解码缓存失效；损坏的翻译不会阻止原文显示。
+- 双语版式最终为上方较小原文、下方较大中文，保留原文逐字高亮。当前36px中文/24px原文、相邻24px中文/18px原文，显示三组。原创固定状态截图 `.cache/bilingual-final-layout.bmp` 已检查，无重叠，进度条正常。
+- 真实 QQ 音乐39行原文、36行可对齐翻译。实际运行上位机切换原文→中文→同时，独立仿真接口均返回预期模式；截图 `.cache/bilingual-live-original.bmp`、`.cache/bilingual-live-chinese.bmp`、`.cache/bilingual-live-both.bmp`，报告 `.cache/bilingual-live-report.json`；上位机截图 `.cache/bilingual-gui.png` 确认原文在上/中文较大。
+- Python共40项通过（本地媒体27、上位机13），新增缺译/占位/时间不符、翻译更新与损坏、三模式/回退、GUI保存恢复及后台模式控制检查。CTest六项通过。
+- ESP-IDF 5.5.4 兼容构建通过，日志 `.cache/bilingual-final-firmware-check.log`；本次未烧录。双语原生排版受 `LYRICS_SIM_BILINGUAL` 仿真开关控制，串口仍发送原文，切换语言不触发开发板时间轴重传。
+
+## 双语移植 P4（2026-10-18）
+
+- 共用双语开关统一为 `LYRICS_BILINGUAL`，在 P4 与仿真同时启用；界面维持日语/原文在上、较大中文在下，原文逐字高亮。上位机传输选择后的中文/外语/双语时间轴，保留全局偏移和保存恢复。
+- ESP-IDF 5.5.4 构建成功，固件881,472字节；COM7目标P4 v1.3烧录成功，三个分区校验通过。日志 `.cache/bilingual-port-build.log`、`.cache/bilingual-port-flash.log`。未改动 SD 文件。
+- 实际 QQ 音乐42行原文、40行翻译，6轮共18次三模式切换均收到正确确认，热切换约0.125–0.187秒；同曲封面始终保持，切换不重传图片。各模式PSRAM在暖机后保持稳定，双语约12,571,040字节。报告 `.cache/bilingual-port-device-report.json`。
+- 实机拒绝非字符串/超长翻译、错误布尔类型及未知模式；无翻译时显示原文，恢复双语后封面ID仍正确。字体与SD状态保持就绪。
+- 实际 GUI 连接 COM7，通过下拉框完成外语→中文→同时，逐项取得开发板模式确认，无掉线；报告 `.cache/bilingual-port-gui-report.json`、截图 `.cache/bilingual-port-gui.png`。验证后重开正常同步助手，保留同时模式。
+- Python共42项（15项同步/GUI、27项媒体服务）通过，CTest六项通过，日志 `.cache/bilingual-port-native.log`。实际板上画面的色彩与滚动观感由用户现场确认。
+
+## USB 大时间轴超时修复（2026-10-18）
+
+- 用户报告画面冻结、COM7 Write timeout/未确认。握手可成功而43,221字节整曲时间轴持续无法确认。关闭重开上位机不代表板子重启；检查 ESP-IDF 5.5.4 驱动发现ISR向16KiB接收环写入失败时不会为主机保留数据。
+- 同一消息对照复现：原先单次写入超时，改为1024字节写入、间隔4ms即获确认。生产上位机统一对歌词、封面等所有LYR1帧限速分块，保持字节流/校验/序号协议不变，不更改固件。
+- 实机重复发送6次43,221字节失败样本全部成功，每次约0.437–0.438秒；2000行、241,270字节大包约1.766秒获确认，随后恢复真实歌词。报告 `.cache/usb-paced-hardware.json`。
+- 新增有限接收缓冲回归测试：模拟16KiB容量与512字节/ms消费速率，旧突发发送丢数据，修复后整包无损确认。Python上位机测试16项通过。本次无需重新烧录或修改SD卡。
+- 持续测试发现偶发 `ui_busy` 被原上位机误判为断线；新增可重试忙状态，保留连接与确认ID，GUI和CLI稍后重试。后台线程测试已验证忙响应后串口不关闭、时间轴不重复发送。
+- 最终真实GUI连续约64秒运行并循环切换三种语言，无Write timeout、确认超时、忙错误或断线重连。日志 `.cache/usb-final-diagnostic.jsonl`，摘要 `.cache/usb-final-summary.json`。验证后恢复用户先前语言选择并重新打开正常同步助手。

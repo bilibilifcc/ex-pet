@@ -1,9 +1,10 @@
 idf_component_register(
-    SRCS "main.cpp" "storage.c" "usb_msc.c" "transport.cpp" "axs15260_6_2in_lcd.c" "../common/lyrics_ui.cpp"
+    SRCS "main.cpp" "storage.c" "usb_msc.c" "transport.cpp" "artwork_transfer.cpp" "axs15260_6_2in_lcd.c" "../common/lyrics_ui.cpp"
     INCLUDE_DIRS "." "../common"
     REQUIRES esp_lcd esp_lcd_axs15260 esp_lvgl_port lvgl json fatfs sdmmc
         esp_driver_sdmmc esp_driver_gpio esp_driver_i2c esp_driver_usb_serial_jtag esp_psram esp_timer
-        usb espressif__tinyusb)
+        usb espressif__tinyusb mbedtls)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE LYRICS_ALBUM_COVER=1 LYRICS_BILINGUAL=1)
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)
 
 # 与板级驱动使用同一 TinyUSB 版本；本工程只启用 HS MSC。

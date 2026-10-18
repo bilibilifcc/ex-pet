@@ -4,6 +4,7 @@ from pathlib import Path
 import struct
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from wire_protocol import Decoder, encode, MAX_PAYLOAD
@@ -15,9 +16,13 @@ class BoardPort:
         self.id = ""
         self.messages = []
         self.response = b""
+        self.decoder = Decoder()
 
     def write(self, data):
-        message = Decoder().feed(data)[0]
+        messages = self.decoder.feed(data)
+        if not messages:
+            return len(data)
+        message = messages[0]
         self.messages.append(message)
         if message["type"] == "timeline":
             self.id = message["id"]
@@ -32,6 +37,52 @@ class BoardPort:
 
 
 class BridgeTests(unittest.TestCase):
+    def test_large_frame_with_finite_device_receive_buffer(self):
+        # 模拟设备16KiB缓冲与512字节/ms消费速率；USB写成功也可能在设备ISR中丢字节。
+        class BufferedBoard(BoardPort):
+            def __init__(self):
+                super().__init__()
+                self.now = self.last = 0.0
+                self.pending = bytearray()
+                self.dropped = 0
+
+            def drain(self):
+                count = min(len(self.pending), int((self.now - self.last) * 512000))
+                if count:
+                    data = bytes(self.pending[:count])
+                    del self.pending[:count]
+                    super().write(data)
+                self.last = self.now
+
+            def write(self, data):
+                self.drain()
+                accepted = min(len(data), 16384 - len(self.pending))
+                self.pending.extend(data[:accepted])
+                self.dropped += len(data) - accepted
+                return len(data)
+
+            def read(self, size):
+                self.now += .001
+                self.drain()
+                return super().read(size)
+
+            def sleep(self, duration):
+                self.now += duration
+
+        message = {"type": "timeline", "id": "large", "state": {"text": "逐字歌词" * 6000}}
+        unpaced = BufferedBoard()
+        unpaced.write(encode(message))
+        unpaced.now = 1
+        unpaced.drain()
+        self.assertGreater(unpaced.dropped, 0)
+        self.assertEqual(unpaced.messages, [])
+        paced = BufferedBoard()
+        with patch("bridge.time.monotonic", side_effect=lambda: paced.now), patch("bridge.time.sleep", side_effect=paced.sleep):
+            reply = Link(paced).exchange(message)
+        self.assertTrue(reply["ok"])
+        self.assertEqual(paced.dropped, 0)
+        self.assertEqual(paced.messages[0]["state"], message["state"])
+
     def state(self):
         return compact_state({"track": {"title": "测试曲", "artist": "歌手", "status": "playing", "position_ms": 1400, "duration_ms": 10000},
                               "lyrics": {"lines": [{"time_ms": 1000, "text": "逐字", "words": [
@@ -85,6 +136,23 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(state["lyrics"]["lines"][0]["words"][0]["end"], 1400)
         self.assertEqual(state["track"]["rate"], 1)
         self.assertEqual(compact_state({})["lyrics"]["lines"], [])
+
+    def test_bilingual_payload_identity_and_limits(self):
+        from lyrics_host.languages import project_lyrics
+        source = {"track": {"title": "测试"}, "lyrics": {"lines": [
+            {"time_ms": 0, "text": "原文", "translation": "中文", "words": []}]}}
+        states = [compact_state({**source, "lyrics": project_lyrics(source["lyrics"], mode)})
+                  for mode in ("original", "chinese", "both")]
+        self.assertEqual(len({timeline_id(state) for state in states}), 3)
+        self.assertEqual(len({state["track"]["media_id"] for state in states}), 1)
+        self.assertNotIn("translation", states[0]["lyrics"]["lines"][0])
+        self.assertEqual(states[1]["lyrics"]["lines"][0]["text"], "中文")
+        self.assertEqual(states[2]["lyrics"]["lines"][0]["translation"], "中文")
+        bad = copy.deepcopy(source)
+        bad["lyrics"].update(display_mode="both", bilingual=True)
+        bad["lyrics"]["lines"][0]["translation"] = "中" * 1400
+        with self.assertRaises(ValueError):
+            compact_state(bad)
 
 
 if __name__ == "__main__":

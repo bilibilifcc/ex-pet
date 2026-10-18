@@ -6,14 +6,29 @@ import subprocess
 import sys
 import threading
 import time
+import json
+import urllib.request
 
 from PySide6.QtCore import QThread, Signal
 import serial
 from serial.tools import list_ports
-from bridge import Link, compact_state, get_source
+from bridge import Link, BoardBusy, compact_state, get_source
 from run_host import healthy
+from board_artwork import ArtworkCache
+from lyrics_host.languages import project_lyrics, MODES
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def sync_preview_settings(mode, offset):
+    request = urllib.request.Request("http://127.0.0.1:8766/api/display",
+        data=json.dumps({"mode": mode, "offset_ms": offset}).encode(),
+        headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=0.2) as response:
+            return response.status == 202
+    except (OSError, ValueError):
+        return False
 
 
 class BackendService:
@@ -70,7 +85,19 @@ class SyncWorker(QThread):
         self.command_lock = threading.Lock()
         self.refresh_requested = threading.Event()
         self.desired_port = ""
+        self.offset_ms = 0
+        self.language_mode = "original"
         self.last_status = None
+
+    def set_offset_ms(self, value):
+        with self.command_lock:
+            self.offset_ms = max(-60000, min(60000, int(value)))
+
+    def set_language_mode(self, mode):
+        if mode not in MODES:
+            raise ValueError("无效歌词语言模式")
+        with self.command_lock:
+            self.language_mode = mode
 
     def connect_port(self, port):
         with self.command_lock:
@@ -94,6 +121,7 @@ class SyncWorker(QThread):
 
     def run(self):
         service = BackendService()
+        artwork = ArtworkCache()
         port = None
         link = None
         opened_port = ""
@@ -101,6 +129,8 @@ class SyncWorker(QThread):
         previous_ports = None
         previous_error = ""
         last_timeline = ""
+        preview_settings = None
+        next_preview = 0
         try:
             self.status("idle", "等待连接屏幕")
             while not self.stopped.is_set():
@@ -129,7 +159,16 @@ class SyncWorker(QThread):
                 try:
                     service.ensure(self.stopped)
                     source = get_source("http://127.0.0.1:8765")
-                    state = compact_state(source)
+                    with self.command_lock:
+                        offset = self.offset_ms
+                        language = self.language_mode
+                    state = compact_state({**source, "lyrics": project_lyrics(source.get("lyrics") or {}, language)})
+                    state["offset_ms"] = max(-600000, min(600000, state["offset_ms"] + offset))
+                    preview_state = {**state, "lyrics": project_lyrics(source.get("lyrics") or {}, language)}
+                    selection = (language, state["offset_ms"])
+                    if selection != preview_settings or started >= next_preview:
+                        sync_preview_settings(*selection)
+                        preview_settings, next_preview = selection, started + 2
                     previous_error = ""
                 except InterruptedError:
                     break
@@ -167,11 +206,18 @@ class SyncWorker(QThread):
                             next_retry = started + 1
                         else:
                             board = link.sync(state)
+                            if link.artwork_capable:
+                                art_reply = link.sync_artwork(artwork.get(source, "http://127.0.0.1:8765"))
+                                if art_reply is not None:
+                                    board = art_reply
                             latency = (time.monotonic() - sent) * 1000
                             self.status("connected", f"已连接 {requested} · 正在同步")
                             if last_timeline != link.acknowledged_id:
                                 last_timeline = link.acknowledged_id
                                 self.log_message.emit(f"屏幕已确认歌词时间轴：{len(state['lyrics']['lines'])} 行")
+                    except BoardBusy:
+                        # 已收到明确的忙响应，下一轮重试；无需关闭串口或重发已确认时间轴。
+                        next_retry = time.monotonic() + 0.2
                     except (OSError, ValueError, TimeoutError) as error:
                         self.status("retry", f"连接中断，将自动重试：{error}")
                         if port is not None:
@@ -179,7 +225,8 @@ class SyncWorker(QThread):
                         port = link = None
                         opened_port = requested
                         next_retry = started + 1
-                self.snapshot.emit({"source": source, "state": state, "board": board, "latency": latency})
+                self.snapshot.emit({"source": source, "state": state, "preview_state": preview_state,
+                                    "board": board, "latency": latency})
                 self.stopped.wait(max(0.01, 0.2 - (time.monotonic() - started)))
         except Exception as error:
             self.status("error", f"同步已停止：{error}")

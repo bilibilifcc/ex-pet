@@ -1,3 +1,4 @@
 -r lyrics_host/requirements.txt
 pyserial==3.5
 PySide6-Essentials==6.8.3
+Pillow==11.3.0

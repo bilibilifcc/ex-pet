@@ -14,6 +14,8 @@ import threading
 import time
 import unicodedata
 
+from languages import parse_lrc
+
 FILENAME = re.compile(r"^(.*?) - (.*?) - (\d+) - (.*?)_qm(?P<variant>Roma|ts)?\.qrc$", re.I)
 
 
@@ -81,9 +83,16 @@ class QQMusicCache:
                         stat = path.stat()
                     except OSError:
                         continue
+                    translation = path.with_name(path.name[:-7] + "_qmts.qrc")
+                    try:
+                        trans_stat = translation.stat()
+                        trans_stamp = (trans_stat.st_mtime_ns, trans_stat.st_size)
+                    except OSError:
+                        trans_stamp = (0, 0)
                     entries.append({"id": int(hashlib.sha256(str(path).encode()).hexdigest()[:12], 16),
                                     "trackName": match[2], "artistName": match[1], "albumName": match[4],
                                     "duration": int(match[3]), "source": "QQ 音乐本地缓存",
+                                    "translation_path": str(translation), "translation_stamp": trans_stamp,
                                     "cache_path": str(path), "mtime_ns": stat.st_mtime_ns, "size": stat.st_size})
             self.entries = entries
             self.scanned_at = time.monotonic()
@@ -125,7 +134,7 @@ class QQMusicCache:
         pending = []
         with self.lock:
             for item in candidates:
-                key = (item["cache_path"], item["mtime_ns"], item["size"])
+                key = (item["cache_path"], item["mtime_ns"], item["size"], item["translation_stamp"])
                 if key in self.decoded:
                     result.append(copy.deepcopy(self.decoded[key]))
                 else:
@@ -133,7 +142,8 @@ class QQMusicCache:
         if pending:
             process = subprocess.run(
                 [node, str(pathlib.Path(__file__).with_name("decode_qrc.mjs"))],
-                input=json.dumps([item["cache_path"] for item in pending], ensure_ascii=False),
+                input=json.dumps([path for item in pending for path in
+                                  ([item["cache_path"], item["translation_path"]] if item["translation_stamp"] != (0, 0) else [item["cache_path"]])], ensure_ascii=False),
                 encoding="utf-8", capture_output=True, timeout=25,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
@@ -147,11 +157,14 @@ class QQMusicCache:
                         self.last_error = f"{pathlib.Path(item['cache_path']).name}：{output['error']}"
                     continue
                 item["syncedLyrics"] = output.get("lrc", "")
+                translated = outputs.get(item["translation_path"], {})
+                item["translatedLyrics"] = translated.get("lrc", "")
+                item["translation_lines"] = translated.get("lines") or parse_lrc(item["translatedLyrics"])
                 item["plainLyrics"] = ""
                 item["qrc_lines"] = output.get("lines", [])
                 item["instrumental"] = not item["qrc_lines"] and any(t in output.get("lrc", "") for t in ("纯音乐", "Instrumental"))
                 with self.lock:
-                    self.decoded[(item["cache_path"], item["mtime_ns"], item["size"])] = copy.deepcopy(item)
+                    self.decoded[(item["cache_path"], item["mtime_ns"], item["size"], item["translation_stamp"])] = copy.deepcopy(item)
                 result.append(item)
         order = {item["id"]: index for index, item in enumerate(candidates)}
         return sorted(result, key=lambda item: order[item["id"]])

@@ -8,9 +8,13 @@
 #include "esp_timer.h"
 #include "freertos/task.h"
 #include <cmath>
+#include "artwork_transfer.h"
+#include "esp_heap_caps.h"
 
 static bool ready;
 static std::string active_id;
+static std::string active_media, active_mode = "original";
+static bool active_bilingual;
 static int64_t last_sync;
 static bool online;
 
@@ -30,13 +34,22 @@ static bool valid_state(const cJSON *state, bool timeline) {
         !valid_number(track, "rate", 0, 8) || !valid_number(state, "offset_ms", -600000, 600000) ||
         !valid_string(track, "title", 2048) || !valid_string(track, "artist", 2048) || !valid_string(track, "status", 32)) return false;
     if (!timeline) return true;
-    auto *lines = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(state, "lyrics"), "lines");
+    auto *lyrics = cJSON_GetObjectItemCaseSensitive(state, "lyrics");
+    auto *mode = cJSON_GetObjectItemCaseSensitive(lyrics, "display_mode");
+    auto *bilingual = cJSON_GetObjectItemCaseSensitive(lyrics, "bilingual");
+    if (mode && (!cJSON_IsString(mode) || (strcmp(mode->valuestring, "original") &&
+        strcmp(mode->valuestring, "chinese") && strcmp(mode->valuestring, "both")))) return false;
+    if (bilingual && !cJSON_IsBool(bilingual)) return false;
+    if (cJSON_IsTrue(bilingual) && (!mode || strcmp(mode->valuestring, "both"))) return false;
+    if (cJSON_HasObjectItem(track, "media_id") && !valid_string(track, "media_id", 64)) return false;
+    auto *lines = cJSON_GetObjectItemCaseSensitive(lyrics, "lines");
     if (!cJSON_IsArray(lines) || cJSON_GetArraySize(lines) > 2000) return false;
     double previous = -1;
     int word_count = 0;
     const cJSON *line;
     cJSON_ArrayForEach(line, lines) {
         if (!valid_number(line, "time_ms", 0, 86400000) || !valid_string(line, "text", 4096)) return false;
+        if (cJSON_HasObjectItem(line, "translation") && !valid_string(line, "translation", 4096)) return false;
         double time = cJSON_GetObjectItemCaseSensitive(line, "time_ms")->valuedouble;
         if (time < previous) return false;
         previous = time;
@@ -58,6 +71,12 @@ static void reply(double sequence, bool ok, const char *error = "") {
     cJSON_AddBoolToObject(root, "ok", ok);
     cJSON_AddStringToObject(root, "service", "LyricsP4");
     cJSON_AddBoolToObject(root, "fonts_ready", ready);
+    cJSON_AddStringToObject(root, "language_capability", "bilingual_v1");
+    cJSON_AddStringToObject(root, "display_mode", active_mode.c_str());
+    cJSON_AddBoolToObject(root, "bilingual", active_bilingual);
+    cJSON_AddStringToObject(root, "artwork_capability", "artwork_rgb565_v1");
+    cJSON_AddStringToObject(root, "artwork_id", artwork_id());
+    cJSON_AddNumberToObject(root, "psram_free", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     cJSON_AddBoolToObject(root, "sd_usb_ready", storage_usb_ready());
     cJSON_AddNumberToObject(root, "sd_sectors", storage_sector_count());
     cJSON_AddStringToObject(root, "id", active_id.c_str());
@@ -81,6 +100,11 @@ static void receive(const std::string &json) {
     }
     double sequence = seq->valuedouble;
     if (!strcmp(type->valuestring, "hello")) reply(sequence, true);
+    else if (!strncmp(type->valuestring, "art_", 4)) {
+        const char *error = ready ? artwork_receive(type->valuestring, root, active_id) : "fonts_missing";
+        if (!error) last_sync = esp_timer_get_time();
+        reply(sequence, !error, error ? error : "");
+    }
     else if (!strcmp(type->valuestring, "timeline") || !strcmp(type->valuestring, "sync")) {
         bool timeline = !strcmp(type->valuestring, "timeline");
         auto *id = cJSON_GetObjectItemCaseSensitive(root, "id");
@@ -90,9 +114,19 @@ static void receive(const std::string &json) {
         else if (!timeline && active_id != id->valuestring) reply(sequence, false, "need_timeline");
         else if (!lvgl_port_lock(1000)) reply(sequence, false, "ui_busy");
         else {
+            auto *media = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(state, "track"), "media_id");
+            std::string media_id = cJSON_IsString(media) && media->valuestring[0] ? media->valuestring : id->valuestring;
+            if (timeline && active_media != media_id) artwork_clear();
             lyrics_ui_apply(state, timeline);
             lvgl_port_unlock();
-            if (timeline) active_id = id->valuestring;
+            if (timeline) {
+                active_id = id->valuestring;
+                active_media = media_id;
+                auto *lyrics = cJSON_GetObjectItemCaseSensitive(state, "lyrics");
+                auto *mode = cJSON_GetObjectItemCaseSensitive(lyrics, "display_mode");
+                active_mode = cJSON_IsString(mode) ? mode->valuestring : "original";
+                active_bilingual = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(lyrics, "bilingual"));
+            }
             last_sync = esp_timer_get_time();
             online = true;
             reply(sequence, true);

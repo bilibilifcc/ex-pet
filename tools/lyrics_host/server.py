@@ -15,28 +15,10 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from qq_cache import QQMusicCache, similarity
+from artwork import ArtworkStore, read_thumbnail
 
 
-STAMP = re.compile(r"\[(\d+):(\d{2})(?:[.:](\d{1,3}))?\]")
-
-
-def parse_lrc(raw: str) -> list[dict]:
-    """保留空行与重复时间标签，支持全局毫秒 offset 和一至三位小数。"""
-    offset = re.search(r"\[offset:([+-]?\d+)\]", raw, re.I)
-    shift = int(offset[1]) if offset else 0
-    rows = []
-    for line in raw.splitlines():
-        tags = list(STAMP.finditer(line))
-        if not tags:
-            continue
-        text = STAMP.sub("", line).strip()
-        for tag in tags:
-            if int(tag[2]) >= 60:
-                continue
-            at = (int(tag[1]) * 60 + int(tag[2])) * 1000
-            at += int((tag[3] or "0").ljust(3, "0")) + shift
-            rows.append({"time_ms": max(0, at), "text": text})
-    return sorted(rows, key=lambda row: row["time_ms"])
+from languages import parse_lrc, attach_translations, project_lyrics, MODES
 
 
 def match_score(track: dict, result: dict) -> float:
@@ -67,6 +49,8 @@ class Bridge:
         self.demo = False
         self.demo_start = 0.0
         self.offset_ms = 0
+        self.display_mode = "original"
+        self.artwork = ArtworkStore()
 
     def update_track(self, track: dict, sessions: list[dict]):
         with self.lock:
@@ -74,6 +58,7 @@ class Bridge:
             if self.demo:
                 return
             key = tuple(track.get(k, "") for k in ("session_id", "title", "artist", "album"))
+            self.artwork.select(key if track.get("title") else None)
             self.track = track
             if key == self.key and (self.lyrics["status"] not in ("not_found", "error") or time.monotonic() < self.next_lookup):
                 return
@@ -111,6 +96,8 @@ class Bridge:
         source = source or item.get("source", "QQ 音乐本地缓存")
         raw = item.get("syncedLyrics") or ""
         lines = copy.deepcopy(item.get("qrc_lines")) or parse_lrc(raw)
+        translations = item.get("translation_lines") or parse_lrc(item.get("translatedLyrics") or "")
+        lines = attach_translations(lines, translations)
         instrumental = bool(item.get("instrumental"))
         self.lyrics = {
             "status": "synced" if lines else ("instrumental" if instrumental else "plain" if item.get("plainLyrics") else "not_found"),
@@ -156,6 +143,7 @@ class Bridge:
                 self.key = None
                 self.generation += 1
                 self.track = {}
+                self.artwork.select(None)
                 self.lyrics = {"status": "idle", "source": "", "lines": [], "plain": "", "message": "正在切换媒体会话"}
             elif path == "/api/lyrics/select":
                 item = self.results.get(str(body.get("id", "")))
@@ -169,9 +157,17 @@ class Bridge:
                     raise ValueError("LRC 中没有有效时间标签")
                 self.generation += 1
                 self._apply({"syncedLyrics": raw, "trackName": self.track.get("title", "本地 LRC")}, "本地 LRC")
+            elif path == "/api/display":
+                mode = body.get("mode")
+                if mode not in MODES:
+                    raise ValueError("无效歌词语言模式")
+                self.display_mode = mode
+                if "offset_ms" in body:
+                    self.offset_ms = max(-600000, min(600000, int(body["offset_ms"])))
             elif path == "/api/offset":
                 self.offset_ms = max(-60000, min(60000, int(body.get("offset_ms", 0))))
             elif path == "/api/demo":
+                self.artwork.select(None)
                 self.demo = bool(body.get("enabled", True))
                 self.generation += 1
                 self.key = None
@@ -188,7 +184,7 @@ class Bridge:
     def snapshot(self):
         with self.lock:
             track = copy.deepcopy(self.track)
-            lyrics = copy.deepcopy(self.lyrics)
+            lyrics = project_lyrics(self.lyrics, self.display_mode)
             if track:
                 position = track.get("position_ms", 0)
                 if self.demo:
@@ -205,6 +201,7 @@ class Bridge:
             lyrics["current_index"] = index
             lyrics["current"] = lyrics["lines"][index]["text"] if index >= 0 else ""
             return {"schema_version": 1, "mode": "demo" if self.demo else "live", "track": track,
+                    "artwork": self.artwork.metadata(),
                     "lyrics": lyrics, "sessions": copy.deepcopy(self.sessions), "selected_session": self.selected,
                     "offset_ms": self.offset_ms, "media_error": self.media_error,
                     "command_error": self.command_error, "search": copy.deepcopy(self.search),
@@ -214,6 +211,8 @@ class Bridge:
 async def poll_media(bridge: Bridge, stop: threading.Event):
     from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
     manager = await Manager.request_async()
+    previous_cover_key = None
+    next_cover_attempt = 0
     while not stop.is_set():
         try:
             sessions = list(manager.get_sessions())
@@ -223,6 +222,7 @@ async def poll_media(bridge: Bridge, stop: threading.Event):
             active = next((s for s in sessions if s.source_app_user_model_id == selected), None) if selected else current
             entries = []
             track = {}
+            active_properties = None
             for session in sessions:
                 try:
                     props = await asyncio.wait_for(session.try_get_media_properties_async(), timeout=2)
@@ -231,6 +231,7 @@ async def poll_media(bridge: Bridge, stop: threading.Event):
                     sid = session.source_app_user_model_id
                     entries.append({"id": sid, "title": props.title, "artist": props.artist, "status": status})
                     if active and sid == active.source_app_user_model_id:
+                        active_properties = props
                         timeline = session.get_timeline_properties()
                         position = timeline.position.total_seconds() * 1000
                         rate = info.playback_rate if info.playback_rate is not None else 1
@@ -248,6 +249,20 @@ async def poll_media(bridge: Bridge, stop: threading.Event):
             with bridge.lock:
                 bridge.media_error = "" if not selected or track else "所选播放器已退出，请切换到自动媒体会话"
             bridge.update_track(track, entries)
+            cover_key = tuple(track.get(k, "") for k in ("session_id", "title", "artist", "album")) if track.get("title") else None
+            with bridge.lock:
+                need_cover = not bridge.demo and (cover_key != previous_cover_key or
+                    (not bridge.artwork.identity and time.monotonic() >= next_cover_attempt))
+            if need_cover and active_properties is not None:
+                previous_cover_key = cover_key
+                next_cover_attempt = time.monotonic() + 4
+                try:
+                    data = await asyncio.wait_for(read_thumbnail(active_properties.thumbnail), timeout=2)
+                    with bridge.lock:
+                        if not bridge.demo:
+                            bridge.artwork.update(cover_key, data)
+                except Exception as exc:
+                    logging.debug("媒体封面暂不可用：%s", exc)
         except Exception as exc:
             with bridge.lock:
                 bridge.media_error = f"读取 Windows 媒体会话失败：{exc}"
@@ -272,7 +287,21 @@ def make_handler(bridge):
         def do_GET(self):
             path = urllib.parse.urlsplit(self.path).path
             if path == "/health":
-                self.respond(200, {"service": "LyricsScreen", "ok": True})
+                self.respond(200, {"service": "LyricsScreen", "ok": True, "features": ["artwork", "bilingual"]})
+            elif path == "/api/cover":
+                identity = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("id", [""])[0]
+                with bridge.lock:
+                    cover = bridge.artwork.get(identity)
+                if not cover:
+                    self.respond(404, {"error": "该歌曲封面已失效或不可用"})
+                else:
+                    payload, mime = cover
+                    self.send_response(200)
+                    self.send_header("Content-Type", mime)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.send_header("Cache-Control", "private, max-age=3600")
+                    self.end_headers()
+                    self.wfile.write(payload)
             elif path == "/api/state":
                 self.respond(200, bridge.snapshot())
             elif path == "/api/sessions":

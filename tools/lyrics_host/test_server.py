@@ -106,6 +106,21 @@ class ApiTests(unittest.TestCase):
             self.post("/missing", {})
         self.assertEqual(error.exception.code, 404)
 
+    def test_display_language_api(self):
+        with urllib.request.urlopen(self.base + "/health") as response:
+            self.assertIn("bilingual", json.load(response)["features"])
+        self.bridge._apply({"syncedLyrics": "[00:00]外语原文", "translatedLyrics": "[00:00]中文翻译"})
+        for mode in ("original", "chinese", "both"):
+            with self.post("/api/display", {"mode": mode, "offset_ms": 100}) as response:
+                self.assertEqual(response.status, 202)
+            with urllib.request.urlopen(self.base + "/api/state") as response:
+                state = json.load(response)
+            self.assertEqual(state["lyrics"]["bilingual"], mode == "both")
+            self.assertEqual(state["offset_ms"], 100)
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.post("/api/display", {"mode": "roma"})
+        self.assertEqual(error.exception.code, 400)
+
     def test_search_and_explicit_selection(self):
         fixture = [{"id": 12, "trackName": "测试", "artistName": "作者", "duration": 10, "syncedLyrics": "[00:00]测试行"}]
         with patch("server.QQMusicCache.search", return_value=fixture):

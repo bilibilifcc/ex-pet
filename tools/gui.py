@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (
     QSizePolicy, QVBoxLayout, QWidget,
 )
 from gui_worker import SyncWorker
+from bridge import numeric
+from lyrics_host.languages import project_lyrics
 
 ROOT = Path(__file__).resolve().parents[1]
 STYLE = """
@@ -140,23 +142,77 @@ class Window(QMainWindow):
         preview.setObjectName("card")
         preview_layout = QVBoxLayout(preview)
         preview_layout.setContentsMargins(26, 24, 26, 24)
-        preview_layout.addWidget(text("歌词预览", "eyebrow"))
+        preview_heading = QHBoxLayout()
+        preview_heading.addWidget(text("歌词预览", "eyebrow"))
+        preview_heading.addStretch()
+        self.language_mode = QComboBox()
+        for label, mode in [("中文", "chinese"), ("外语", "original"), ("同时", "both")]:
+            self.language_mode.addItem(label, mode)
+        saved_mode = self.settings.value("language_mode", "original")
+        self.language_mode.setCurrentIndex(max(0, self.language_mode.findData(saved_mode)))
+        self.language_mode.setToolTip("同步切换开发板、电脑预览和 LVGL 仿真。外语为歌曲原文；无中文翻译时显示原文，暂不显示音译。")
+        self.language_mode.currentIndexChanged.connect(self.change_language)
+        preview_heading.addWidget(self.language_mode)
+        preview_layout.addLayout(preview_heading)
         preview_layout.addStretch(1)
         self.lyrics = []
+        self.secondary_lyrics = []
+        self.lyric_rows = []
         for index in range(5):
+            row = QWidget()
+            row.setStyleSheet("background: transparent;")
+            row_layout = QVBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(2)
             line = text("等待歌词" if index == 2 else "")
             line.setAlignment(Qt.AlignmentFlag.AlignVCenter)
             line.setMinimumHeight(44 if index != 2 else 64)
             line.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             line.setTextFormat(Qt.TextFormat.PlainText)
             line.setStyleSheet(f"font-size: {24 if index == 2 else 16}px; color: {'#acf1ca' if index == 2 else '#89a79f' if index in (1, 3) else '#54716b'}; font-weight: {600 if index == 2 else 400};")
-            preview_layout.addWidget(line)
+            secondary = text("")
+            secondary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            secondary.setStyleSheet(f"font-size: {16 if index == 2 else 12}px; color: #89a79f;")
+            secondary.hide()
+            row_layout.addWidget(secondary)
+            row_layout.addWidget(line)
+            preview_layout.addWidget(row)
             self.lyrics.append(line)
+            self.secondary_lyrics.append(secondary)
+            self.lyric_rows.append(row)
         preview_layout.addStretch(1)
         self.lyric_status = text("只读取 QQ 音乐本地缓存", "muted")
         preview_layout.addWidget(self.lyric_status)
         content.addWidget(preview, 2)
         layout.addLayout(content, 1)
+
+        timing = QFrame()
+        timing.setObjectName("card")
+        timing_row = QHBoxLayout(timing)
+        timing_row.setContentsMargins(20, 12, 20, 12)
+        timing_row.setSpacing(12)
+        timing_row.addWidget(text("歌词时间"))
+        self.offset_label = text("未偏移")
+        self.offset_label.setMinimumWidth(115)
+        timing_row.addWidget(self.offset_label)
+        timing_row.addStretch()
+        self.offset_step = QComboBox()
+        for label, milliseconds in [("每次 0.1 秒", 100), ("每次 0.5 秒", 500), ("每次 1 秒", 1000)]:
+            self.offset_step.addItem(label, milliseconds)
+        timing_row.addWidget(self.offset_step)
+        self.advance_button = QPushButton("歌词前移")
+        self.advance_button.clicked.connect(lambda: self.adjust_offset(self.offset_step.currentData()))
+        self.advance_button.setToolTip("让歌词更早显示；歌词比音乐慢时使用")
+        timing_row.addWidget(self.advance_button)
+        self.delay_button = QPushButton("歌词滞后")
+        self.delay_button.clicked.connect(lambda: self.adjust_offset(-self.offset_step.currentData()))
+        self.delay_button.setToolTip("让歌词更晚显示；歌词比音乐快时使用")
+        timing_row.addWidget(self.delay_button)
+        self.reset_offset_button = QPushButton("归零")
+        self.reset_offset_button.clicked.connect(lambda: self.set_offset(0))
+        timing_row.addWidget(self.reset_offset_button)
+        timing.setToolTip("调整同时作用于歌词预览与屏幕，对所有歌曲生效并自动保存，范围为前后60秒")
+        layout.addWidget(timing)
 
         progress_row = QHBoxLayout()
         self.progress = QProgressBar()
@@ -185,12 +241,37 @@ class Window(QMainWindow):
         layout.addWidget(self.log)
 
         self.worker = SyncWorker()
+        self.worker.set_language_mode(self.language_mode.currentData())
+        self.last_snapshot = None
+        self.set_offset(self.settings.value("offset_ms", 0, type=int))
         self.worker.ports_changed.connect(self.update_ports)
         self.worker.snapshot.connect(self.update_state)
         self.worker.connection_changed.connect(self.update_connection)
         self.worker.log_message.connect(self.append_log)
         self.worker.finished.connect(self.worker_finished)
         self.worker.start()
+
+    def adjust_offset(self, delta):
+        self.set_offset(self.offset_ms + delta)
+
+    def change_language(self):
+        mode = self.language_mode.currentData()
+        self.settings.setValue("language_mode", mode)
+        self.worker.set_language_mode(mode)
+        if self.last_snapshot is not None:
+            self.update_state(self.last_snapshot)
+
+    def set_offset(self, value):
+        self.offset_ms = max(-60000, min(60000, int(value)))
+        self.worker.set_offset_ms(self.offset_ms)
+        self.settings.setValue("offset_ms", self.offset_ms)
+        self.offset_label.setText("未偏移" if not self.offset_ms else
+                                  f"{'前移' if self.offset_ms > 0 else '滞后'} {abs(self.offset_ms) / 1000:.1f} 秒")
+        self.advance_button.setEnabled(self.offset_ms < 60000)
+        self.delay_button.setEnabled(self.offset_ms > -60000)
+        self.reset_offset_button.setEnabled(self.offset_ms != 0)
+        if self.last_snapshot is not None:
+            self.update_state(self.last_snapshot)
 
     @Slot(object)
     def update_ports(self, ports):
@@ -259,6 +340,7 @@ class Window(QMainWindow):
             self.summary.setText("媒体服务暂不可用，正在重试")
             return
         state, source = snapshot["state"], snapshot["source"]
+        self.last_snapshot = snapshot
         track = state["track"]
         self.title.setText(track["title"] or "等待音乐播放")
         self.title.setToolTip(track["title"])
@@ -267,17 +349,30 @@ class Window(QMainWindow):
         position, duration = track["position_ms"], track["duration_ms"]
         self.time.setText(f"{clock(position)}  /  {clock(duration)}")
         self.progress.setValue(round(position * 1000 / duration) if duration else 0)
-        lines = state["lyrics"]["lines"]
-        index = bisect.bisect_right([line["time_ms"] for line in lines], position + state["offset_ms"]) - 1
+        preview = project_lyrics(source.get("lyrics") or state["lyrics"], self.language_mode.currentData())
+        lines = preview.get("lines", [])
+        # 按当前控件值立即刷新预览，不等待下一次后台状态返回。
+        offset = max(-600000, min(600000, numeric(source.get("offset_ms"), -600000, 600000) + self.offset_ms))
+        index = bisect.bisect_right([line["time_ms"] for line in lines], position + offset) - 1
         for row, label in enumerate(self.lyrics):
             selected = index + row - 2
             value = lines[selected]["text"] if 0 <= selected < len(lines) else ""
+            secondary = ""
+            if preview["bilingual"] and 0 <= selected < len(lines) and lines[selected].get("translation"):
+                secondary, value = value, lines[selected]["translation"]
             if not lines and row == 2:
                 value = "等待歌词" if track["title"] else "让音乐与文字相遇"
             label.setText(value)
             label.setToolTip(value)
-        words = sum(len(line["words"]) for line in lines)
+            label.setMinimumHeight((34 if row == 2 else 24) if preview["bilingual"] else (64 if row == 2 else 44))
+            self.lyric_rows[row].setVisible(not preview["bilingual"] or row in (1, 2, 3))
+            self.secondary_lyrics[row].setText(secondary)
+            self.secondary_lyrics[row].setToolTip(secondary)
+            self.secondary_lyrics[row].setVisible(bool(secondary))
+        words = sum(len(line.get("words", [])) for line in lines)
         self.lyric_status.setText(f"QQ 音乐本地缓存  ·  {'逐字歌词' if words else '整行歌词'}" if lines else "本地缓存中暂未找到歌词")
+        if self.language_mode.currentData() != "original" and not preview["translation_available"] and lines:
+            self.lyric_status.setText("缓存中暂无中文翻译，显示原文")
         if snapshot.get("board") is not None:
             self.last_board = snapshot["board"]
         if snapshot.get("latency") is not None:
