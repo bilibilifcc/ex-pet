@@ -24,6 +24,8 @@ static std::string plain_lyrics;
 static int displayed_line = -999;
 static int current_text_width = 0, last_scroll = -1, last_reveal = -1;
 static double sampled_position = 0, sampled_duration = 0, playback_rate = 1, lyric_offset = 0;
+static KaraokeProgressGuard progress_guard;
+static std::string progress_track;
 static uint32_t sampled_tick = 0;
 static bool media_playing = false, media_connected = false;
 #ifdef LYRICS_BILINGUAL
@@ -177,6 +179,7 @@ static void render_playback(lv_timer_t *) {
     if (!media_connected) return;
     double elapsed = (double)(uint32_t)(lv_tick_get() - sampled_tick);
     double position = karaoke_playback_position(sampled_position, std::min(elapsed, 1000.0), media_playing, playback_rate, sampled_duration);
+    position = progress_guard.display(position, sampled_duration);
     int percent = sampled_duration > 0 ? (int)(position * 100.0 / sampled_duration) : 0;
     if (lv_bar_get_value(progress) != percent) lv_bar_set_value(progress, percent, LV_ANIM_OFF);
     set_text(time_label, (clock_text((int)position) + "  /  " + clock_text((int)sampled_duration)).c_str());
@@ -220,6 +223,7 @@ static void render_playback(lv_timer_t *) {
 }
 
 void lyrics_ui_disconnect() {
+    progress_guard.cancel_pending_seek();
     media_connected = false;
     media_playing = false;
     set_text(playback_badge, "离线");
@@ -240,6 +244,16 @@ void lyrics_ui_apply(const cJSON *root, bool timeline) {
     lyric_offset = number(root, "offset_ms");
     media_playing = status == "playing";
     sampled_tick = lv_tick_get();
+    auto identity = field(track, "media_id");
+    if (identity.empty()) {
+        // Preview states use media-session metadata rather than the USB ID.
+        for (const char *key : {"session_id", "title", "artist", "album"}) {
+            identity += field(track, key);
+            identity += '\x1f';
+        }
+    }
+    progress_guard.sample(sampled_position, sampled_tick, media_playing, playback_rate, identity != progress_track);
+    progress_track = std::move(identity);
     if (timeline) {
         plain_lyrics = field(lyrics, "plain");
         auto lines = cJSON_GetObjectItem(lyrics, "lines");
