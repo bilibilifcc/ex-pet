@@ -3,18 +3,30 @@
   "source_sha256": "763146584cf0710223441356b4395e279021b0806c196614377a7a0174ae074a",
   "generator": "fonttools==4.67.0",
   "format": "static TTF",
+  "unicode_ranges": [
+    "U+0020-007E",
+    "U+00A0-00FF",
+    "U+0400-04FF",
+    "U+2000-206F",
+    "U+3000-30FF",
+    "U+31F0-31FF",
+    "U+4E00-9FFF",
+    "U+FF00-FFEF",
+    "U+2116"
+  ],
+  "russian_letters": 66,
   "fonts": [
     {
       "file": "lyrics_regular.ttf",
       "weight": 400,
-      "bytes": 7557580,
-      "sha256": "7d019915fb68b629a8f77cae82f27f8855a38d990dd802fe48cb2c24f64750e8"
+      "bytes": 7571464,
+      "sha256": "898170f569cb223e9aec650cd27f11c461013c0bc95a202b17c7b8673f6d1ffd"
     },
     {
       "file": "lyrics_medium.ttf",
       "weight": 500,
-      "bytes": 7552564,
-      "sha256": "1a10e619ffe43d2cedf6902ea08e6823ae7a73d032c10379c13f49f25a60be02"
+      "bytes": 7566432,
+      "sha256": "dae23a3294f053d70652124aab30176e9d8f5ad1b0617bb5b2ba0370f1157005"
     }
   ]
 }

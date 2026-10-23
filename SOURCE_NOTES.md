@@ -1,5 +1,15 @@
 # 来源与移植范围
 
+## 当前硬件的权威参考
+
+- 用户于2026-10-18明确：当前P4 v1.3开发板驱动以 [Gitee esp32-p4-c5-aibox 的 main 分支](https://gitee.com/Ergou-/esp32-p4-c5-aibox/tree/main) 为准，本地对应 `D:\Codes\LyricsScreen\esp32-p4-c5-aibox` 的 `origin/main`。核对提交：`4cf793282843f5cb3d2eeb4f69572b2d35ac38fc`。
+- 当天远程HEAD和本地检出均为 `mipi_lcd`；硬件基线应显式读取 `origin/main`，不能用默认HEAD代替。
+- 主分支描述当前板的方案A：U14 UART首刷C5、40MHz四线SDIO运行、Hosted Slave OTA升级；Slot 1接C5、Slot 0接SD卡并共享SDMMC Host。P4X v3.x参考工程中的一线SDIO与自动SDIO首刷不适用于直接迁入本板。
+
+## 现有代码的历史来源
+
+以下保留实际复制和移植来源；指定新的硬件参考基线不等于已替换或重新验证全部驱动。
+
 - `main/axs15260_6_2in_lcd.c/.h`、`main/lcd_panel.h`、`components/esp_lcd_axs15260`：从用户原有 `D:\Codes\LyricsScreen\esp32-p4-c5-aibox` 复制，保留原驱动和许可头，不修改原工程。
 - `main/storage.c`：根据 `D:\Codes\LyricsScreen\esp32-p4xc5-aibox-drivers\main\sd_scanner.c/.h` 和 README 中已经确认的 SDMMC Slot 0 引脚、LDO4 供电重新组织；不包含原有全盘扫描、Hosted 控制器 workaround 或 C5 首刷行为。
 - `common/lyrics_ui.cpp`、`common/karaoke_timing.h`、`sdcard/fonts`：从之前的 `esp32-p4-c5-aibox/simulator` 移植。UI 移除 Windows 专用线程与文件路径，向固件开放数据接入；字体资源不嵌入固件。

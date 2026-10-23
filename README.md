@@ -33,7 +33,7 @@
 prepare-sd.cmd G:\
 ```
 
-复制工具逐文件校验 SHA-256，不格式化、不删除卡内其他文件。两份字体共 15,110,144 字节，约 14.41 MiB。字体保存在内存卡上，启动时读入 PSRAM，三个字号共用两份字体数据，避免渲染期间随机读卡。字体、帧缓冲和缓存均使用现有 32 MiB PSRAM；实际剩余空间以启动日志为准。
+复制工具逐文件校验 SHA-256，不格式化、不删除卡内其他文件。字体支持中文、日文、拉丁字符和俄语全部字母（含 Ё/ё、№）。更新字体请重新复制 SD 卡 fonts 目录，安全弹出后重启，无需重新烧录。两份字体共 15,137,896 字节，约 14.44 MiB。字体保存在内存卡上，启动时读入 PSRAM，三个字号共用两份字体数据，避免渲染期间随机读卡。字体、帧缓冲和缓存均使用现有 32 MiB PSRAM；实际剩余空间以启动日志为准。
 
 内存卡缺失或字体无法读取时，固件保留 USB 握手并报告 `fonts_ready=false`，屏幕显示英文缺卡提示（此时没有可用中文字库）。只要卡能初始化，缺少字体也可以通过 OTG 复制资源；没有插卡则 MSC 报告无介质，插好后重启。本版不做运行中的卡热插拔管理。
 
@@ -80,15 +80,25 @@ run-host.cmd --port COM7
 
 本地 API 保持 `http://127.0.0.1:8765/api/state`，可继续供原电脑仿真界面使用。如果已有同名歌词服务，会直接复用；新启动服务的日志写入 `.cache\lyrics-host.log`，关闭同步器时只回收本次创建的服务。Ctrl+C 停止同步。
 
+## 当前开发板驱动基线
+
+当前 P4 v1.3 板级驱动以 [esp32-p4-c5-aibox 的 main 分支](https://gitee.com/Ergou-/esp32-p4-c5-aibox/tree/main) 为准。本地路径为 `D:\Codes\LyricsScreen\esp32-p4-c5-aibox`，读取基线应指定 `origin/main`。2026-10-18 核对提交为 `4cf793282843f5cb3d2eeb4f69572b2d35ac38fc`。
+
+该仓库本地当前检出和远程默认 HEAD 都是 `mipi_lcd`，本项目指定的板级驱动基线仍为 `origin/main`。屏幕沿用之前从该仓库复制的 AXS15260 适配；具体代码历史来源见 `SOURCE_NOTES.md`。
+
+后续接入板载 C5 / Wi-Fi 时，参考主分支方案A：C5经U14 UART首次烧录，运行态通过40MHz四线SDIO连接P4，后续可通过Hosted Slave OTA升级。C5使用SDMMC Slot 1，SD卡使用Slot 0，共享Host的初始化和卸载需要统一管理。
+
+`esp32-p4xc5-aibox-drivers` 为P4X v3.x参考工程，原移植曾参考其SD卡接线；当前板级行为应以上述 `origin/main` 核对，尤其不能直接沿用P4X的一线SDIO或自动SDIO首次烧录配置。当前歌词固件尚未启用C5，本次仅更新来源说明。
+
 ## 接线依据
 
 | 功能 | 配置 |
 | --- | --- |
 | LCD | 原 `esp32-p4-c5-aibox/main/axs15260_6_2in_lcd.c` 和 `components/esp_lcd_axs15260` 的副本 |
-| 显示 | 452×1280 RGB888、2 Lane DSI、LDO3 2500mV，PPA 旋转 90° 后逻辑 1280×452 |
+| 显示 | 452×1280 RGB888、2 Lane DSI、LDO3 2500mV，PPA 旋转 270° 后逻辑 1280×452（相对原方向翻转180°） |
 | LCD 复位／背光 | GPIO26／GPIO30 |
 | 触摸 | I2C0 GPIO28/29、INT GPIO27、地址 0x3B；共享复位不重复触发 |
-| SD 卡 | 新板级驱动 `main/sd_scanner.c/.h` 的 Slot 0 接线，LDO4，20MHz、4位 |
+| SD 卡 | P4 v1.3驱动基线 `origin/main:main/sd_scanner.c/.h` 的Slot 0接线；现有实现最初参考P4X代码，LDO4，20MHz、4位 |
 | SD CLK／CMD／D0–D3 | GPIO43／44／39–42 |
 | 上位机 | 片内 USB Serial/JTAG，Windows COM 口，115200 为打开端口参数，实际传输走 USB |
 | SD 卡 U 盘 | 独立 USB HS OTG / UTMI PHY；TinyUSB 0.21.0~1，MSC VID/PID 303A:4002 |
@@ -134,6 +144,7 @@ P4 每20ms按绝对位置更新填色，最多在最近样本后推算1秒；3�
 preview.cmd
 preview.cmd --state-file .cache\preview-state.json --snapshot .cache\preview.bmp
 ctest --test-dir simulator\build --output-on-failure
+.venv\Scripts\python.exe -m pip install -r tools\requirements-fonts.txt
 .venv\Scripts\python.exe -m unittest discover -s tests -v
 .venv\Scripts\python.exe -m unittest discover -s tools\lyrics_host -v
 ```
