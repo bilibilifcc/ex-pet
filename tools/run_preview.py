@@ -23,7 +23,7 @@ def healthy():
 def main():
     executable = ROOT / "simulator/build/LyricsP4Preview.exe"
     if not executable.exists():
-        raise SystemExit("请先运行 preview.cmd 构建仿真程序")
+        raise SystemExit("请先运行 scripts\\preview.cmd 构建仿真程序")
     cache = ROOT / ".cache"
     cache.mkdir(exist_ok=True)
     backend = None

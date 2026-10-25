@@ -1,5 +1,17 @@
 # 验证记录
 
+本文保留各阶段的历史结果，命令和缓存文件名对应当时的目录结构。当前脚本入口位于 `scripts/`，实际使用方法见 [使用指南](USAGE.md)。`.cache/` 中的本机日志不随仓库分发。
+
+## 目录整理验证（2026-10-25）
+
+- 根 README 精简为50行，详细使用说明转入 `docs/USAGE.md`，新增 `docs/ARCHITECTURE.md`；来源与历史验证文档归入 `docs/`。8个 CMD 入口统一放入 `scripts/`，Python 工具仍在 `tools/`。
+- 从工程外的上一级目录运行新构建入口，ESP-IDF 5.5.4 构建成功；新仿真入口完成构建并输出固定状态截图。日志 `.cache/reorg-build.log`、`.cache/reorg-preview.log`，截图 `.cache/reorg-preview.bmp`。
+- 新 CLI 入口 `scripts/run-host.cmd --list` 成功枚举端口。字体准备入口向 `.cache/reorg sd check/` 模拟卡目录复制并校验成功，覆盖含空格路径；未向真实 SD 卡写入。
+- Python 17项上位机／字体测试与27项媒体服务测试通过，CTest六项目标通过。文档本地链接、8个脚本位置及工作区两份中文快捷入口的目标路径检查通过。
+- 本次调整文档与入口路径，未修改固件功能或重新烧录。
+
+## 初始移植验证（2026-10-18）
+
 2026-10-18，在当前 Windows 电脑验证：
 
 - ESP-IDF 5.5.4、目标 esp32p4 v1.x 的 `idf.py build` 成功，输出 `Project build complete`；factory 分区 3 MiB。
