@@ -12,7 +12,7 @@
 #endif
 
 static lv_obj_t *title_label, *artist_label, *time_label, *playback_badge;
-static lv_obj_t *network_label;
+static lv_obj_t *lyrics_root;
 static lv_obj_t *lyric_labels[5], *progress;
 static lv_obj_t *current_viewport, *highlight_clip, *highlight_label;
 static const lv_font_t *font_small, *font_body, *font_title, *font_lyric;
@@ -93,7 +93,7 @@ void lyrics_ui_set_artwork(const lv_image_dsc_t *cover, const lv_image_dsc_t *ba
     lv_obj_set_style_text_color(playback_badge, lv_color_hex(theme_accent), 0);
     lv_obj_set_style_bg_color(progress, lv_color_hex(theme_accent), LV_PART_INDICATOR);
     lv_obj_set_style_text_color(time_label, lv_color_hex(background ? 0xB4C9BF : 0x8FAAA2), 0);
-    lv_obj_invalidate(lv_screen_active());
+    if (lyrics_root) lv_obj_invalidate(lyrics_root);
 }
 #endif
 
@@ -177,7 +177,7 @@ static void configure_current(const std::string &text, const std::vector<LyricWo
 }
 
 static void render_playback(lv_timer_t *) {
-    if (!media_connected) return;
+    if (!media_connected || lv_screen_active() != lyrics_root) return;
     double elapsed = (double)(uint32_t)(lv_tick_get() - sampled_tick);
     double position = karaoke_playback_position(sampled_position, std::min(elapsed, 1000.0), media_playing, playback_rate, sampled_duration);
     position = progress_guard.display(position, sampled_duration);
@@ -230,13 +230,9 @@ void lyrics_ui_disconnect() {
     set_text(playback_badge, "离线");
 }
 
-void lyrics_ui_network_status(const char *message) {
-    if (!network_label) {
-        network_label = label(lv_screen_active(), "", 46, 426, 1180,
-                              font_small ? font_small : LV_FONT_DEFAULT, 0x8FAAA2);
-    }
-    set_text(network_label, message);
-}
+const lv_font_t *lyrics_ui_small_font() { return font_small; }
+const lv_font_t *lyrics_ui_body_font() { return font_body; }
+const lv_font_t *lyrics_ui_title_font() { return font_lyric; }
 
 void lyrics_ui_apply(const cJSON *root, bool timeline) {
     media_connected = true;
@@ -312,6 +308,11 @@ bool lyrics_ui_create(const void *regular, size_t regular_size, const void *medi
         return false;
     }
     auto root = lv_screen_active();
+    lyrics_root = root;
+    // 屏幕键盘的退格、确认等符号使用内置字体补齐。
+    const_cast<lv_font_t *>(font_small)->fallback = LV_FONT_DEFAULT;
+    const_cast<lv_font_t *>(font_body)->fallback = LV_FONT_DEFAULT;
+    const_cast<lv_font_t *>(font_lyric)->fallback = LV_FONT_DEFAULT;
     lv_obj_set_style_bg_color(root, lv_color_hex(0x101A21), 0);
     lv_obj_set_style_text_font(root, font_small, 0);
     lv_obj_set_style_text_color(root, lv_color_hex(0xD9E7E2), 0);

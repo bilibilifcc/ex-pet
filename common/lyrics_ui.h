@@ -7,7 +7,9 @@
 bool lyrics_ui_create(const void *regular, size_t regular_size, const void *medium, size_t medium_size);
 void lyrics_ui_apply(const cJSON *state, bool timeline);
 void lyrics_ui_disconnect();
-void lyrics_ui_network_status(const char *message);
+const lv_font_t *lyrics_ui_small_font();
+const lv_font_t *lyrics_ui_body_font();
+const lv_font_t *lyrics_ui_title_font();
 #ifdef LYRICS_ALBUM_COVER
 // 图像由仿真主线程持有；替换前先调用本接口，之后才可释放旧数据。
 void lyrics_ui_set_artwork(const lv_image_dsc_t *cover, const lv_image_dsc_t *background,

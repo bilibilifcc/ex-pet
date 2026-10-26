@@ -5,6 +5,7 @@
 #include "network.h"
 #include "usb_msc.h"
 #include "lyrics_ui.h"
+#include "app_ui.h"
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -56,8 +57,9 @@ extern "C" void app_main(void) {
         lv_obj_center(label);
         ESP_LOGE("lyrics", "字体未就绪，请将 sdcard/fonts 复制到内存卡根目录并重启");
     }
+    app_ui_create(lv_screen_active(), ready, {network_request_scan, network_request_connect});
     lvgl_port_unlock();
-    ESP_LOGI("lyrics", "歌词界面启动完成；空闲 PSRAM=%u 字节", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    ESP_LOGI("lyrics", "应用首页启动完成；空闲 PSRAM=%u 字节", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     esp_err_t msc = usb_msc_start();
     if (msc != ESP_OK) ESP_LOGE("lyrics", "USB 内存卡共享启动失败：%s", esp_err_to_name(msc));
     ESP_ERROR_CHECK(transport_start(ready));
