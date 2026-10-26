@@ -68,12 +68,11 @@ class GuiWorkerTests(unittest.TestCase):
         worker.snapshot.connect(snapshots.append)
         with patch("gui_worker.BackendService.ensure"), patch("gui_worker.BackendService.close") as cleanup, \
              patch("gui_worker.sync_preview_settings", return_value=True) as preview_settings, \
-             patch("gui_worker.list_ports.comports", return_value=[]), \
-             patch("gui_worker.serial.Serial", return_value=device), \
+             patch("gui_worker.WebSocketPort", return_value=device), \
              patch("gui_worker.get_source", return_value={"schema_version": 1, "track": {"title": "测试", "status": "playing"},
                    "lyrics": {"lines": [{"time_ms": 0, "text": "原文", "translation": "翻译", "words": []}]}}):
             try:
-                worker.connect_port("COM_TEST")
+                worker.connect_url("ws://127.0.0.1/ws")
                 worker.start()
                 self.wait_for(lambda: ("connected" if fonts else "fonts") in statuses)
                 if fonts:
@@ -106,7 +105,7 @@ class GuiWorkerTests(unittest.TestCase):
                     preview_settings.assert_called()
                 else:
                     self.assertNotIn("timeline", [message["type"] for message in device.messages])
-                worker.disconnect_port()
+                worker.disconnect_device()
                 self.wait_for(lambda: device.closed)
             finally:
                 worker.stop()

@@ -6,3 +6,4 @@
 /.venv/
 /simulator/build/
 **/__pycache__/
+/sdcard/wifi.json

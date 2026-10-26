@@ -20,7 +20,7 @@ static bool exported;
 
 esp_err_t storage_mount(void)
 {
-    // 引脚和 LDO4 来自开发板驱动 main/sd_scanner.c；本工程不启动 C5，独立管理 Host。
+    // origin/main：SD 卡 Slot 0 与 C5 Slot 1 共用 Host，先初始化 Hosted。
     sd_pwr_ctrl_ldo_config_t ldo = {.ldo_chan_id = 4};
     esp_err_t ret = sd_pwr_ctrl_new_on_chip_ldo(&ldo, &power);
     if (ret != ESP_OK) return ret;
@@ -28,6 +28,8 @@ esp_err_t storage_mount(void)
     host.slot = SDMMC_HOST_SLOT_0;
     host.max_freq_khz = SDMMC_FREQ_DEFAULT;
     host.pwr_ctrl_handle = power;
+    host.flags |= SDMMC_HOST_FLAG_DEINIT_ARG;
+    host.deinit_p = sdmmc_host_deinit_slot;
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.width = 4;
     slot.clk = 43; slot.cmd = 44;
@@ -68,7 +70,7 @@ esp_err_t storage_mount(void)
     ESP_LOGI(TAG, "内存卡已挂载，Slot 0，20MHz，4位总线");
     return ESP_OK;
 fail:
-    if (host_started) host.deinit();
+    if (host_started) sdmmc_host_deinit_slot(SDMMC_HOST_SLOT_0);
     sd_pwr_ctrl_del_on_chip_ldo(power);
     power = NULL;
     ESP_LOGE(TAG, "内存卡初始化失败：%s", esp_err_to_name(ret));

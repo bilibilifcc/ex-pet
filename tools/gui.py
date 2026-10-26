@@ -10,11 +10,12 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
-    QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+    QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QLineEdit,
     QSizePolicy, QVBoxLayout, QWidget,
 )
 from gui_worker import SyncWorker
 from bridge import numeric
+from websocket_transport import normalize_url
 from lyrics_host.languages import project_lyrics
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,14 +58,13 @@ def clock(milliseconds):
 
 
 class Window(QMainWindow):
-    def __init__(self, preferred_port=""):
+    def __init__(self, preferred_url=""):
         super().__init__()
         self.setWindowTitle("歌词屏 · 同步助手")
         self.resize(1020, 730)
         self.setMinimumSize(900, 670)
         self.settings = QSettings("LyricsScreen", "SyncAssistant")
-        self.preferred_port = preferred_port or self.settings.value("port", "COM7")
-        self.first_ports = True
+        self.preferred_url = preferred_url or self.settings.value("websocket_url", "")
         self.want_connection = False
         self.closing = False
         self.last_board = None
@@ -93,18 +93,16 @@ class Window(QMainWindow):
         controls.setContentsMargins(20, 18, 20, 18)
         controls.setSpacing(12)
         controls.addWidget(text("连接屏幕"))
-        self.ports = QComboBox()
-        self.ports.setMinimumWidth(230)
-        controls.addWidget(self.ports, 1)
-        self.refresh = QPushButton("刷新")
-        self.refresh.clicked.connect(self.refresh_ports)
-        controls.addWidget(self.refresh)
+        self.address = QLineEdit(self.preferred_url)
+        self.address.setPlaceholderText("ws://开发板IP/ws（地址显示在屏幕底部）")
+        self.address.setMinimumWidth(280)
+        controls.addWidget(self.address, 1)
         self.connect_button = QPushButton("连接屏幕")
         self.connect_button.setObjectName("primary")
         self.connect_button.clicked.connect(self.toggle_connection)
         controls.addWidget(self.connect_button)
         self.auto_connect = QCheckBox("启动时自动连接")
-        self.auto_connect.setChecked(self.settings.value("auto_connect", True, type=bool))
+        self.auto_connect.setChecked(self.settings.value("auto_connect", False, type=bool))
         self.auto_connect.toggled.connect(lambda value: self.settings.setValue("auto_connect", value))
         controls.addWidget(self.auto_connect)
         layout.addWidget(connections)
@@ -244,12 +242,13 @@ class Window(QMainWindow):
         self.worker.set_language_mode(self.language_mode.currentData())
         self.last_snapshot = None
         self.set_offset(self.settings.value("offset_ms", 0, type=int))
-        self.worker.ports_changed.connect(self.update_ports)
         self.worker.snapshot.connect(self.update_state)
         self.worker.connection_changed.connect(self.update_connection)
         self.worker.log_message.connect(self.append_log)
         self.worker.finished.connect(self.worker_finished)
         self.worker.start()
+        if self.auto_connect.isChecked() and self.preferred_url:
+            QTimer.singleShot(0, self.toggle_connection)
 
     def adjust_offset(self, delta):
         self.set_offset(self.offset_ms + delta)
@@ -273,45 +272,26 @@ class Window(QMainWindow):
         if self.last_snapshot is not None:
             self.update_state(self.last_snapshot)
 
-    @Slot(object)
-    def update_ports(self, ports):
-        selected = self.ports.currentData() or self.preferred_port
-        self.ports.blockSignals(True)
-        self.ports.clear()
-        for port in ports:
-            description = "ESP32-P4" if port["preferred"] else port["description"]
-            self.ports.addItem(f"{port['port']}  ·  {description}", port["port"])
-        if selected and self.ports.findData(selected) < 0:
-            self.ports.addItem(f"{selected}  ·  未连接", selected)
-        self.ports.setCurrentIndex(max(0, self.ports.findData(selected)))
-        self.ports.blockSignals(False)
-        if self.first_ports:
-            self.first_ports = False
-            candidates = [port["port"] for port in ports if port["preferred"]]
-            if self.preferred_port not in [p["port"] for p in ports] and len(candidates) == 1:
-                self.ports.setCurrentIndex(self.ports.findData(candidates[0]))
-            if self.auto_connect.isChecked() and self.ports.currentData():
-                self.toggle_connection()
-
-    def refresh_ports(self):
-        self.worker.refresh_ports()
-
     def toggle_connection(self):
         if self.want_connection:
-            self.worker.disconnect_port()
+            self.worker.disconnect_device()
             self.want_connection = False
             self.connect_button.setText("连接屏幕")
-            self.ports.setEnabled(True)
+            self.address.setEnabled(True)
         else:
-            port = self.ports.currentData()
-            if not port:
+            try:
+                port = normalize_url(self.address.text())
+            except ValueError as error:
+                self.append_log(str(error))
+                self.status_label.setText(str(error))
                 return
-            self.preferred_port = port
-            self.settings.setValue("port", port)
-            self.worker.connect_port(port)
+            self.address.setText(port)
+            self.preferred_url = port
+            self.settings.setValue("websocket_url", port)
+            self.worker.connect_url(port)
             self.want_connection = True
             self.connect_button.setText("断开连接")
-            self.ports.setEnabled(False)
+            self.address.setEnabled(False)
 
     @Slot(str, str)
     def update_connection(self, code, message):
@@ -396,7 +376,7 @@ class Window(QMainWindow):
             self.close()
         else:
             self.want_connection = False
-            self.ports.setEnabled(True)
+            self.address.setEnabled(True)
             self.connect_button.setEnabled(False)
 
 
@@ -415,7 +395,7 @@ def icon():
 
 def main():
     parser = argparse.ArgumentParser(description="歌词屏同步助手")
-    parser.add_argument("--port", default="")
+    parser.add_argument("--url", default="", help="ws://开发板IP/ws")
     parser.add_argument("--screenshot", type=Path)
     parser.add_argument("--quit-after", type=int, default=0)
     args = parser.parse_args()
@@ -435,7 +415,7 @@ def main():
     if not server.listen(name):
         QMessageBox.warning(None, "歌词屏", "同步助手已经启动，请切换到已有窗口。")
         return 1
-    window = Window(args.port)
+    window = Window(args.url)
     def activate():
         connection = server.nextPendingConnection()
         if connection is not None:

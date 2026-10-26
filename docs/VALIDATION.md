@@ -2,6 +2,25 @@
 
 本文保留各阶段的历史结果，命令和缓存文件名对应当时的目录结构。当前脚本入口位于 `scripts/`，实际使用方法见 [使用指南](USAGE.md)。`.cache/` 中的本机日志不随仓库分发。
 
+## WebSocket 实机烧录与回归（2026-10-26）
+
+- 用户已将 `wifi.json` 放入内存卡并授权烧录测试。通过 COM7 确认目标 ESP32-P4 v1.3，最终应用大小1,315,952字节（`0x141470`）；bootloader、分区表和应用的烧录哈希均通过。未重刷 C5、未格式化或修改 SD 文件。记录 `.cache/websocket-fixed-flash.log`。
+- 实机成功加载两份字体和 Wi-Fi 配置，C5 联网后经 DHCP 获得地址；`/health` 和 WebSocket `hello` 确认 `fonts_ready=true`、`sd_usb_ready=true`、`transport=websocket`。启动日志 `.cache/websocket-hardware-boot.log`。
+- 修复等待 DHCP 时每5秒重复调用 connect 的问题：分别跟踪无线关联与 IP 状态，关联成功后等待 DHCP。最新启动日志只出现一次连接请求，之后正常获取 IP。
+- 实机发现旧固件解码器仍限制单次输入最多512字节，完整 WebSocket 大帧被静默丢弃，首次封面传输因此超时。CRC 诊断确认数据已完整接收；现改为解码器内部按512字节切分，保留缓存上限。新增同一份 C++ 固件解码器回归，覆盖513字节、封面分块大小、160KB、256KiB、多个大帧粘包及损坏大帧恢复；CTest七组全部通过。
+- 修复后，2000行、143,113字节时间轴在0.578秒获确认；165,632字节封面在1.094秒完成传输并确认图片ID，同图不重传。连续60次同步全部确认，包含本地 API 读取时间的单次最大耗时250ms，无忙重试。
+- 三种显示模式的选择确认、新客户端关闭旧客户端的单控制者接管、独立断线重连与重发时间轴均通过。测试结束恢复当前媒体状态和封面状态，关闭测试连接。完整报告 `.cache/websocket-hardware-validation.json`。
+- 当时没有检测到当前 Windows 播放会话，时间轴与封面使用原创测试数据；未验证真实 QQ 播放下的声画误差或长时间运行。MSC 就绪状态通过，但未通过电脑对真实 SD 卡执行读写压力测试。实际屏幕的色彩和逐字观感仍由用户现场确认。
+
+## WebSocket 与 C5 接入验证（2026-10-25）
+
+- 基于 P4 v1.3 的 `origin/main` 启动流程，新增 Hosted 2.12.9 / WiFi Remote 1.6.1；运行态 Slot 1、40MHz四位，C5 BOOT=53、EN=54，SD 卡失败清理仅释放 Slot 0。用户确认 C5 已刷 ESP-Hosted，但本轮未读取实机版本或烧录。
+- ESP-IDF 5.5.4 最终构建通过，应用大小1,315,568字节（`0x1412f0`），factory 分区仍为3 MiB。配置核对目标 esp32p4 v1.x、16 MiB Flash、SDIO Slot 1及GPIO14～19、WebSocket支持和USB诊断控制台；未启用传输故障整机自动重启。日志 `.cache/websocket-build.log`。
+- Python上位机／字体／WebSocket共26项测试通过，本地媒体服务27项通过。新增真实本地 TCP/WebSocket 握手、大时间轴单消息传输、165,632字节封面校验与去重、标准分片响应、断开重连后重发时间轴、忙状态保留连接、超大响应及旧 COM 配置迁移等检查。日志 `.cache/websocket-tests.log`。
+- CTest七组通过，新增 Wi-Fi 配置校验：开放网络、密码长度、64位PSK、SSID字节数和无效JSON类型。仿真构建与固定状态截图成功，日志 `.cache/websocket-preview.log`，截图 `.cache/websocket-preview.bmp`。
+- Qt离屏检查新版地址输入框与布局，截图 `.cache/websocket-gui.png`；测试使用临时QSettings及模拟后台，不改变用户保存的配置、不连接开发板。CLI新入口 `scripts/run-host.cmd --help` 验证通过。
+- 本轮未向真实 SD 卡写入 Wi-Fi 密码、未重刷 C5、未烧录 P4。实际路由器接入、C5版本匹配、SD/MSC并发及无线持续同步仍需完成配网和上板验收；本地协议测试不能代替硬件验证。
+
 ## 目录整理验证（2026-10-25）
 
 - 根 README 精简为50行，详细使用说明转入 `docs/USAGE.md`，新增 `docs/ARCHITECTURE.md`；来源与历史验证文档归入 `docs/`。8个 CMD 入口统一放入 `scripts/`，Python 工具仍在 `tools/`。

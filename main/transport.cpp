@@ -2,7 +2,8 @@
 #include "wire_protocol.h"
 #include "lyrics_ui.h"
 #include "storage.h"
-#include "driver/usb_serial_jtag.h"
+#include "esp_http_server.h"
+#include <new>
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -12,6 +13,11 @@
 #include "esp_heap_caps.h"
 
 static bool ready;
+static httpd_handle_t server;
+static httpd_req_t *current_request;
+static int active_fd = -1;
+static constexpr size_t max_ws_frame = 256 * 1024 + 12;
+struct Session { int fd; int64_t last_byte = 0; lyrics_wire::Decoder decoder; };
 static std::string active_id;
 static std::string active_media, active_mode = "original";
 static bool active_bilingual;
@@ -71,6 +77,7 @@ static void reply(double sequence, bool ok, const char *error = "") {
     cJSON_AddBoolToObject(root, "ok", ok);
     cJSON_AddStringToObject(root, "service", "LyricsP4");
     cJSON_AddBoolToObject(root, "fonts_ready", ready);
+    cJSON_AddStringToObject(root, "transport", "websocket");
     cJSON_AddStringToObject(root, "language_capability", "bilingual_v1");
     cJSON_AddStringToObject(root, "display_mode", active_mode.c_str());
     cJSON_AddBoolToObject(root, "bilingual", active_bilingual);
@@ -84,7 +91,11 @@ static void reply(double sequence, bool ok, const char *error = "") {
     char *json = cJSON_PrintUnformatted(root);
     if (json) {
         auto frame = lyrics_wire::encode(json);
-        usb_serial_jtag_write_bytes(frame.data(), frame.size(), pdMS_TO_TICKS(50));
+        httpd_ws_frame_t packet = {};
+        packet.type = HTTPD_WS_TYPE_BINARY;
+        packet.payload = frame.data();
+        packet.len = frame.size();
+        if (current_request) httpd_ws_send_frame(current_request, &packet);
         cJSON_free(json);
     }
     cJSON_Delete(root);
@@ -92,7 +103,10 @@ static void reply(double sequence, bool ok, const char *error = "") {
 static void receive(const std::string &json) {
     const char *end = nullptr;
     auto *root = cJSON_ParseWithLengthOpts(json.c_str(), json.size() + 1, &end, true);
-    if (!root) return;
+    if (!root) {
+        ESP_LOGW("lyrics_ws", "JSON 解析失败，正文长度=%u", unsigned(json.size()));
+        return;
+    }
     auto *seq = cJSON_GetObjectItemCaseSensitive(root, "seq");
     auto *type = cJSON_GetObjectItemCaseSensitive(root, "type");
     if (!valid_number(root, "v", 1, 1) || !valid_number(root, "seq", 0, 2147483647) || !cJSON_IsString(type)) {
@@ -134,33 +148,105 @@ static void receive(const std::string &json) {
     } else reply(sequence, false, "unknown_type");
     cJSON_Delete(root);
 }
-static void worker(void *) {
-    lyrics_wire::Decoder decoder;
-    uint8_t bytes[512];
-    int64_t last_byte = 0;
-    while (true) {
-        int count = usb_serial_jtag_read_bytes(bytes, sizeof(bytes), pdMS_TO_TICKS(50));
-        int64_t now = esp_timer_get_time();
-        if (count > 0) {
-            if (now - last_byte > 2000000) decoder.reset();
-            last_byte = now;
-            decoder.feed(bytes, count, receive);
-        }
-        if (online && now - last_sync > 3000000 && lvgl_port_lock(100)) {
+// 所有协议状态都只在 HTTP 服务任务中读写；监视任务仅投递检查工作。
+static void check_offline(void *) {
+    if (online && esp_timer_get_time() - last_sync > 3000000 && lvgl_port_lock(100)) {
+        lyrics_ui_disconnect();
+        lvgl_port_unlock();
+        online = false;
+    }
+}
+static void close_session(void *ptr) {
+    auto *session = static_cast<Session *>(ptr);
+    if (session->fd == active_fd) {
+        active_fd = -1;
+        if (online && lvgl_port_lock(100)) {
             lyrics_ui_disconnect();
             lvgl_port_unlock();
-            online = false;
         }
-        // 解码大时间轴后主动让出 CPU，保留 IDLE 与显示任务的执行机会。
-        vTaskDelay(1);
+        online = false;
+    }
+    delete session;
+}
+static esp_err_t websocket(httpd_req_t *req) {
+    if (req->method == HTTP_GET) {
+        if (httpd_ws_get_fd_info(server, httpd_req_to_sockfd(req)) != HTTPD_WS_CLIENT_WEBSOCKET) {
+            httpd_resp_set_status(req, "426 Upgrade Required");
+            return httpd_resp_sendstr(req, "WebSocket upgrade required");
+        }
+        auto *session = new (std::nothrow) Session;
+        if (!session) return ESP_ERR_NO_MEM;
+        session->fd = httpd_req_to_sockfd(req);
+        // 同时仅一个同步客户端，新连接接管后关闭旧连接。
+        if (active_fd >= 0 && active_fd != session->fd)
+            httpd_sess_trigger_close(server, active_fd);
+        active_fd = session->fd;
+        req->sess_ctx = session;
+        req->free_ctx = close_session;
+        return ESP_OK;
+    }
+    auto *session = static_cast<Session *>(req->sess_ctx);
+    if (!session || session->fd != active_fd) return ESP_FAIL;
+    httpd_ws_frame_t packet = {};
+    esp_err_t ret = httpd_ws_recv_frame(req, &packet, 0);
+    if (ret != ESP_OK) return ret;
+    if ((packet.type != HTTPD_WS_TYPE_BINARY && packet.type != HTTPD_WS_TYPE_CONTINUE) ||
+        packet.len > max_ws_frame) return ESP_ERR_INVALID_SIZE;
+    if (!packet.len) return ESP_OK;
+    auto *payload = static_cast<uint8_t *>(heap_caps_malloc(packet.len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!payload) return ESP_ERR_NO_MEM;
+    packet.payload = payload;
+    ret = httpd_ws_recv_frame(req, &packet, packet.len);
+    if (ret == ESP_OK) {
+        ESP_LOGD("lyrics_ws", "RX fd=%d bytes=%u", session->fd, unsigned(packet.len));
+        int64_t now = esp_timer_get_time();
+        // 长时间未收到完整数据时清除半帧，避免跨断流拼接。
+        if (now - session->last_byte > 2000000) session->decoder.reset();
+        session->last_byte = now;
+        current_request = req;
+        session->decoder.feed(payload, packet.len, receive);
+        current_request = nullptr;
+    }
+    heap_caps_free(payload);
+    return ret;
+}
+static esp_err_t health(httpd_req_t *req) {
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, ready ?
+        "{\"service\":\"LyricsP4\",\"transport\":\"websocket\",\"fonts_ready\":true}" :
+        "{\"service\":\"LyricsP4\",\"transport\":\"websocket\",\"fonts_ready\":false}");
+}
+static void watchdog(void *) {
+    while (true) {
+        httpd_queue_work(server, check_offline, nullptr);
+        vTaskDelay(pdMS_TO_TICKS(250));
     }
 }
 esp_err_t transport_start(bool fonts_ready) {
     ready = fonts_ready;
-    usb_serial_jtag_driver_config_t cfg = {.tx_buffer_size = 2048, .rx_buffer_size = 16384};
-    esp_err_t ret = usb_serial_jtag_driver_install(&cfg);
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.stack_size = 16384;
+    config.max_open_sockets = 4;
+    config.recv_wait_timeout = 2;
+    config.send_wait_timeout = 2;
+    config.lru_purge_enable = true;
+    esp_err_t ret = httpd_start(&server, &config);
     if (ret != ESP_OK) return ret;
-    if (xTaskCreate(worker, "lyrics_usb", 12288, nullptr, 4, nullptr) != pdPASS) return ESP_ERR_NO_MEM;
-    ESP_LOGI("lyrics_usb", "板载 USB 串口已启用，协议 LYR1，字体状态=%s", ready ? "就绪" : "缺失");
+    httpd_uri_t ws = {};
+    ws.uri = "/ws";
+    ws.method = HTTP_GET;
+    ws.handler = websocket;
+    ws.is_websocket = true;
+    ret = httpd_register_uri_handler(server, &ws);
+    httpd_uri_t info = {};
+    info.uri = "/health";
+    info.method = HTTP_GET;
+    info.handler = health;
+    if (ret == ESP_OK) ret = httpd_register_uri_handler(server, &info);
+    if (ret == ESP_OK && xTaskCreate(watchdog, "lyrics_ws_watch", 3072, nullptr, 3, nullptr) != pdPASS)
+        ret = ESP_ERR_NO_MEM;
+    if (ret != ESP_OK) { httpd_stop(server); server = nullptr; return ret; }
+    ESP_LOGI("lyrics_ws", "WebSocket 服务已启动，路径 /ws；字体状态=%s", ready ? "就绪" : "缺失");
     return ESP_OK;
 }

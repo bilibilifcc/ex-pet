@@ -1,4 +1,4 @@
-"""界面外的媒体读取、串口同步和本次服务进程管理。"""
+"""界面外的媒体读取、WebSocket 同步和本次服务进程管理。"""
 import os
 from pathlib import Path
 import shutil
@@ -10,8 +10,7 @@ import json
 import urllib.request
 
 from PySide6.QtCore import QThread, Signal
-import serial
-from serial.tools import list_ports
+from websocket_transport import WebSocketPort, normalize_url
 from bridge import Link, BoardBusy, compact_state, get_source
 from run_host import healthy
 from board_artwork import ArtworkCache
@@ -74,7 +73,6 @@ class BackendService:
 
 
 class SyncWorker(QThread):
-    ports_changed = Signal(object)
     snapshot = Signal(object)
     connection_changed = Signal(str, str)
     log_message = Signal(str)
@@ -83,8 +81,7 @@ class SyncWorker(QThread):
         super().__init__()
         self.stopped = threading.Event()
         self.command_lock = threading.Lock()
-        self.refresh_requested = threading.Event()
-        self.desired_port = ""
+        self.desired_url = ""
         self.offset_ms = 0
         self.language_mode = "original"
         self.last_status = None
@@ -99,18 +96,15 @@ class SyncWorker(QThread):
         with self.command_lock:
             self.language_mode = mode
 
-    def connect_port(self, port):
+    def connect_url(self, port):
         with self.command_lock:
-            self.desired_port = port
+            self.desired_url = normalize_url(port) if port else ""
 
-    def disconnect_port(self):
-        self.connect_port("")
+    def disconnect_device(self):
+        self.connect_url("")
 
     def stop(self):
         self.stopped.set()
-
-    def refresh_ports(self):
-        self.refresh_requested.set()
 
     def status(self, code, message):
         value = (code, message)
@@ -124,9 +118,8 @@ class SyncWorker(QThread):
         artwork = ArtworkCache()
         port = None
         link = None
-        opened_port = ""
-        next_ports = next_retry = 0
-        previous_ports = None
+        opened_url = ""
+        next_retry = 0
         previous_error = ""
         last_timeline = ""
         preview_settings = None
@@ -135,26 +128,13 @@ class SyncWorker(QThread):
             self.status("idle", "等待连接屏幕")
             while not self.stopped.is_set():
                 started = time.monotonic()
-                if started >= next_ports or self.refresh_requested.is_set():
-                    self.refresh_requested.clear()
-                    try:
-                        ports = [{"port": p.device, "description": p.description,
-                                  "preferred": p.vid == 0x303a and p.pid == 0x1001}
-                                 for p in list_ports.comports()]
-                        ports.sort(key=lambda p: (not p["preferred"], p["port"]))
-                        if ports != previous_ports:
-                            previous_ports = ports
-                            self.ports_changed.emit(ports)
-                    except OSError as error:
-                        self.log_message.emit(f"串口列表读取失败：{error}")
-                    next_ports = started + 2
                 with self.command_lock:
-                    requested = self.desired_port
-                if requested != opened_port:
+                    requested = self.desired_url
+                if requested != opened_url:
                     if port is not None:
                         port.close()
                     port = link = None
-                    opened_port = ""
+                    opened_url = ""
                     next_retry = 0
                 try:
                     service.ensure(self.stopped)
@@ -190,12 +170,9 @@ class SyncWorker(QThread):
                     try:
                         if port is None:
                             self.status("connecting", f"正在连接 {requested}")
-                            port = serial.Serial(port=None, baudrate=115200, timeout=0.05, write_timeout=2)
-                            port.dtr = False
-                            port.rts = False
-                            port.port = requested
+                            port = WebSocketPort(requested)
                             port.open()
-                            opened_port = requested
+                            opened_url = requested
                             link = Link(port)
                             last_timeline = ""
                         sent = time.monotonic()
@@ -216,14 +193,14 @@ class SyncWorker(QThread):
                                 last_timeline = link.acknowledged_id
                                 self.log_message.emit(f"屏幕已确认歌词时间轴：{len(state['lyrics']['lines'])} 行")
                     except BoardBusy:
-                        # 已收到明确的忙响应，下一轮重试；无需关闭串口或重发已确认时间轴。
+                        # 已收到明确的忙响应，下一轮重试；无需关闭连接或重发已确认时间轴。
                         next_retry = time.monotonic() + 0.2
                     except (OSError, ValueError, TimeoutError) as error:
                         self.status("retry", f"连接中断，将自动重试：{error}")
                         if port is not None:
                             port.close()
                         port = link = None
-                        opened_port = requested
+                        opened_url = requested
                         next_retry = started + 1
                 self.snapshot.emit({"source": source, "state": state, "preview_state": preview_state,
                                     "board": board, "latency": latency})

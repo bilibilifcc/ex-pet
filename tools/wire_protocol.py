@@ -1,4 +1,4 @@
-"""LYR1：小端长度、CRC32 与 UTF-8 JSON。仅在本机 USB 链路使用。"""
+"""LYR1：小端长度、CRC32 与 UTF-8 JSON，封装在 WebSocket 二进制消息中。"""
 import json
 import struct
 import zlib

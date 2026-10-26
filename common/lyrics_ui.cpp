@@ -12,6 +12,7 @@
 #endif
 
 static lv_obj_t *title_label, *artist_label, *time_label, *playback_badge;
+static lv_obj_t *network_label;
 static lv_obj_t *lyric_labels[5], *progress;
 static lv_obj_t *current_viewport, *highlight_clip, *highlight_label;
 static const lv_font_t *font_small, *font_body, *font_title, *font_lyric;
@@ -227,6 +228,14 @@ void lyrics_ui_disconnect() {
     media_connected = false;
     media_playing = false;
     set_text(playback_badge, "离线");
+}
+
+void lyrics_ui_network_status(const char *message) {
+    if (!network_label) {
+        network_label = label(lv_screen_active(), "", 46, 426, 1180,
+                              font_small ? font_small : LV_FONT_DEFAULT, 0x8FAAA2);
+    }
+    set_text(network_label, message);
 }
 
 void lyrics_ui_apply(const cJSON *root, bool timeline) {

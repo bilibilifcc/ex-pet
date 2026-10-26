@@ -35,8 +35,18 @@ public:
     void reset() { buffer.clear(); }
     template<typename Callback>
     void feed(const uint8_t *data, size_t size, Callback callback) {
-        // 接收者每次最多交付 512 字节，异常流不会无限扩张缓冲。
-        if (size > 512 || buffer.size() + size > max_payload + 524) { reset(); return; }
+        // WebSocket 可一次交付完整大帧，内部仍按小块解码以限制缓存峰值。
+        while (size) {
+            size_t chunk = std::min(size, size_t(512));
+            feed_chunk(data, chunk, callback);
+            data += chunk;
+            size -= chunk;
+        }
+    }
+private:
+    template<typename Callback>
+    void feed_chunk(const uint8_t *data, size_t size, Callback callback) {
+        if (buffer.size() + size > max_payload + 524) { reset(); return; }
         buffer.insert(buffer.end(), data, data + size);
         const uint8_t magic[] = {'L', 'Y', 'R', '1'};
         while (true) {

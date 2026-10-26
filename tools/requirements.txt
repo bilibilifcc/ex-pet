@@ -1,4 +1,4 @@
 -r lyrics_host/requirements.txt
-pyserial==3.5
+websocket-client==1.8.0
 PySide6-Essentials==6.8.3
 Pillow==11.3.0

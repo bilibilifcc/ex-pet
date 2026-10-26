@@ -9,11 +9,11 @@ import math
 import time
 import urllib.request
 from wire_protocol import Decoder, encode
+from websocket_transport import WebSocketPort, normalize_url
 
-# IDF USB Serial/JTAG 的 ISR 在接收环满时丢包，不能把原生 USB 当作有流控的 UART。
-# P4 每轮取512字节并让出CPU；1024字节/4ms为显示任务与接收任务保留余量。
-USB_WRITE_CHUNK = 1024
-USB_WRITE_INTERVAL = 0.004
+# 字节流分块适配仅供历史协议回归测试；实际连接统一发送完整 WebSocket 二进制帧。
+STREAM_WRITE_CHUNK = 1024
+STREAM_WRITE_INTERVAL = 0.004
 
 
 class BoardBusy(ValueError):
@@ -70,8 +70,8 @@ def timeline_id(state):
 
 
 class Link:
-    def __init__(self, serial_port):
-        self.port = serial_port
+    def __init__(self, connection):
+        self.port = connection
         self.decoder = Decoder()
         self.sequence = 0
         self.acknowledged_id = ""
@@ -83,13 +83,16 @@ class Link:
         self.sequence = self.sequence % 2147483647 + 1
         message = {**message, "v": 1, "seq": self.sequence}
         frame = encode(message)
-        for offset in range(0, len(frame), USB_WRITE_CHUNK):
-            chunk = frame[offset:offset + USB_WRITE_CHUNK]
-            if self.port.write(chunk) != len(chunk):
-                self.acknowledged_id = ""
-                raise OSError("USB 串口未完整写入")
-            if offset + len(chunk) < len(frame):
-                time.sleep(USB_WRITE_INTERVAL)
+        if hasattr(self.port, "send_frame"):
+            self.port.send_frame(frame)
+        else:
+            for offset in range(0, len(frame), STREAM_WRITE_CHUNK):
+                chunk = frame[offset:offset + STREAM_WRITE_CHUNK]
+                if self.port.write(chunk) != len(chunk):
+                    self.acknowledged_id = ""
+                    raise OSError("协议字节流未完整写入")
+                if offset + len(chunk) < len(frame):
+                    time.sleep(STREAM_WRITE_INTERVAL)
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
             for reply in self.decoder.feed(self.port.read(512)):
@@ -160,37 +163,20 @@ def get_state(url):
 
 
 def main():
-    import serial
-    from serial.tools import list_ports
-    parser = argparse.ArgumentParser(description="P4 USB 歌词同步")
-    parser.add_argument("--port", help="板载 USB Serial/JTAG 对应 COM 端口")
+    parser = argparse.ArgumentParser(description="P4 WebSocket 歌词同步")
+    parser.add_argument("--url", required=True, help="ws://开发板IP/ws；也可直接填 IP")
     parser.add_argument("--api", default="http://127.0.0.1:8765")
-    parser.add_argument("--list", action="store_true", help="列出串口后退出")
     parser.add_argument("--once", action="store_true", help="同步一次后退出")
     args = parser.parse_args()
-    ports = list(list_ports.comports())
-    if args.list:
-        for port in ports:
-            print(f"{port.device}: {port.description}  VID={port.vid!s} PID={port.pid!s}")
-        return
-    if not args.port:
-        candidates = [port.device for port in ports if port.vid == 0x303A and port.pid == 0x1001]
-        if len(candidates) != 1:
-            raise SystemExit("无法唯一确定板载 USB 串口，请使用 --list 查看，再通过 --port COM号 指定")
-        args.port = candidates[0]
+    args.url = normalize_url(args.url)
     while True:
         try:
-            # 显式保持 DTR/RTS 为低，避免通过桥接器复位开发板。
-            port = serial.Serial(port=None, baudrate=115200, timeout=0.05, write_timeout=3)
-            port.dtr = False
-            port.rts = False
-            port.port = args.port
-            with port:
+            with WebSocketPort(args.url) as port:
                 link = Link(port)
                 hello = link.exchange({"type": "hello"})
                 if not hello.get("fonts_ready"):
                     raise ValueError("开发板字体未就绪，请检查 SD 卡 fonts 目录并重启")
-                print(f"已连接 {args.port}，正在同步 QQ 音乐歌词", flush=True)
+                print(f"已连接 {args.url}，正在同步 QQ 音乐歌词", flush=True)
                 artwork = ArtworkCache()
                 while True:
                     started = time.monotonic()

@@ -24,7 +24,7 @@ def main():
     backend = None
     with (cache / "lyrics-host.log").open("ab") as log:
         try:
-            if "--list" not in sys.argv and not healthy():
+            if not any(arg in sys.argv for arg in ("--help", "-h")) and not healthy():
                 backend = subprocess.Popen(
                     [sys.executable, str(ROOT / "tools/lyrics_host/server.py")],
                     stdout=log, stderr=log, cwd=ROOT,

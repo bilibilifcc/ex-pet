@@ -2,6 +2,7 @@
 #include "axs15260_6_2in_lcd.h"
 #include "storage.h"
 #include "transport.h"
+#include "network.h"
 #include "usb_msc.h"
 #include "lyrics_ui.h"
 #include "esp_lvgl_port.h"
@@ -33,9 +34,14 @@ extern "C" void app_main(void) {
     lvgl_port_unlock();
     if (pd->touch_attach) pd->touch_attach(display, &touch, pd->h_res, pd->v_res);
 
+    esp_err_t net = network_host_prepare();
+    if (net != ESP_OK) ESP_LOGE("lyrics", "C5 Hosted 未就绪：%s", esp_err_to_name(net));
+
     size_t regular_size = 0, medium_size = 0;
     void *regular = nullptr, *medium = nullptr;
     if (storage_mount() == ESP_OK) {
+        esp_err_t settings = network_load_settings("/sdcard/wifi.json");
+        if (settings != ESP_OK) ESP_LOGW("lyrics", "Wi-Fi 配置缺失或无效：%s", esp_err_to_name(settings));
         regular = storage_load_font("lyrics_regular.ttf", &regular_size);
         medium = storage_load_font("lyrics_medium.ttf", &medium_size);
     }
@@ -55,4 +61,6 @@ extern "C" void app_main(void) {
     esp_err_t msc = usb_msc_start();
     if (msc != ESP_OK) ESP_LOGE("lyrics", "USB 内存卡共享启动失败：%s", esp_err_to_name(msc));
     ESP_ERROR_CHECK(transport_start(ready));
+    net = network_start();
+    if (net != ESP_OK) ESP_LOGW("lyrics", "网络未启动：%s", esp_err_to_name(net));
 }

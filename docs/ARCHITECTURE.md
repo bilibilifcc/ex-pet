@@ -1,6 +1,6 @@
 # 架构设计
 
-本工程将 Windows 媒体读取、歌词解码和图片处理放在电脑端，ESP32-P4 负责本地绘制与播放时间补间。两端通过 USB 传递结构化数据，避免持续传输整屏像素；字体存放于 SD 卡，启动时加载到 PSRAM。
+本工程将 Windows 媒体读取、歌词解码和图片处理放在电脑端，ESP32-P4 负责本地绘制与播放时间补间。两端通过同一局域网的 WebSocket 传递结构化数据，避免持续传输整屏像素；字体存放于 SD 卡，启动时加载到 PSRAM。
 
 返回 [项目介绍](../README.md) · [使用与开发指南](USAGE.md) · [驱动与代码来源](SOURCE_NOTES.md)
 
@@ -10,14 +10,15 @@
 | --- | --- |
 | `scripts/` | 构建、烧录、桌面同步、仿真和 SD 卡准备的 CMD 入口；从脚本位置定位工程根目录 |
 | `tools/lyrics_host/` | 读取 Windows 系统媒体会话、匹配 QQ 音乐本地缓存、解码 QRC、对齐翻译，提供本地 HTTP API |
-| `tools/gui.py`、`gui_worker.py` | PySide6 桌面助手；串口选择、连接管理、语言／偏移设置和歌词预览 |
-| `tools/bridge.py`、`wire_protocol.py` | 状态裁剪、时间轴标识、LYR1 编解码、分块发送与响应确认；CLI 与 GUI 共用 |
+| `tools/gui.py`、`gui_worker.py` | PySide6 桌面助手；设备 WebSocket 地址输入、连接管理、语言／偏移设置和歌词预览 |
+| `tools/bridge.py`、`wire_protocol.py`、`websocket_transport.py` | 状态裁剪、时间轴标识、LYR1 编解码、二进制消息发送与响应确认；CLI 与 GUI 共用 |
 | `tools/board_artwork.py` | 下载本地封面，生成 P4 使用的封面、模糊背景与主题色 |
-| `main/` | 固件入口、AXS15260 显示与触摸适配、USB 歌词通信、封面接收、SD 卡与 MSC |
+| `main/` | 固件入口、AXS15260 显示与触摸适配、C5/Wi-Fi、WebSocket 歌词通信、封面接收、SD 卡与 MSC |
 | `common/` | 固件和仿真共用的 LVGL 界面、逐字时间计算、防回退、图像与块读写辅助逻辑 |
 | `components/esp_lcd_axs15260/` | 随仓库保存的屏幕和触摸底层驱动 |
 | `simulator/` | Windows 原生 LVGL 预览程序、WIC 图片解码和桌面显示适配 |
 | `sdcard/fonts/` | 两档静态 TTF、SHA-256 清单、字体许可和使用说明 |
+| `sdcard/wifi.example.json` | Wi-Fi 配置模板；实际 `wifi.json` 放在卡根目录，启动后仅保留在 RAM |
 | `tests/` | Python 上位机测试与 C++ 核心算法测试 |
 | `docs/` | 使用指南、架构、来源说明和历史验证记录 |
 
@@ -31,7 +32,8 @@ flowchart TD
     Cache[QQ 音乐本地 QRC 缓存] --> Decode[Node.js QRC 解码]
     Decode --> Host
     Host -->|HTTP 8765：状态和封面| Desktop[GUI 或 CLI 同步器]
-    Desktop -->|LYR1：时间轴、进度、图片| Transport[P4 USB Serial/JTAG 接收]
+    Desktop -->|Wi-Fi / WebSocket 二进制 LYR1| Radio[C5 Hosted SDIO Slot 1]
+    Radio --> Transport[P4 HTTP WebSocket 服务]
     Transport -->|校验并持有 LVGL 锁| UI[共用歌词界面]
     UI --> LVGL[esp_lvgl_port / LVGL / PPA]
     LVGL --> LCD[AXS15260 屏幕]
@@ -45,7 +47,7 @@ flowchart TD
 
 1. 媒体服务读取播放器提供的歌名、歌手、位置、状态、倍速与缩略图。歌词从本地缓存获取，不请求在线歌词服务；匹配不到时可由本地 API 搜索或导入 LRC。
 2. QRC 原文保留逐字时间；翻译按行时间对齐。上位机根据“外语／中文／同时”选择生成目标时间轴，叠加用户的歌词偏移。
-3. 同一歌曲的时间轴内容不变时，仅约每 200ms 发送进度；歌词变化或重连时重新发送时间轴。歌曲身份与时间轴身份分开，切换语言可保留同曲封面。
+3. 同一歌曲的时间轴内容不变时，仅约每 200ms 发送进度；歌词变化或 WebSocket 重连时重新发送时间轴。歌曲身份与时间轴身份分开，切换语言可保留同曲封面。
 4. 封面在电脑端转换为 216×216 RGB565；模糊背景为 320×113，在 P4 放大显示。两张图共 165,632 字节，通过单独的分块提交流程传输。
 5. P4 每 20ms 更新本地高亮，最多向最近的进度样本外推 1 秒。3 秒无有效同步时冻结并显示离线。
 
@@ -53,7 +55,7 @@ GUI 中的五行文字预览由 Qt 绘制；独立仿真运行原生 LVGL，可�
 
 ## 为什么在 P4 本地绘制
 
-歌词时间轴和控制状态比连续帧图像小，逐字动画可以按设备自己的时钟连续绘制。较重的 Windows 媒体接口、缓存解密、封面缩放和模糊处理放在电脑端，P4 只保留渲染必需的数据。代价是精确同步仍受媒体样本和 USB 延迟影响，目前没有往返时延补偿。
+歌词时间轴和控制状态比连续帧图像小，逐字动画可以按设备自己的时钟连续绘制。较重的 Windows 媒体接口、缓存解密、封面缩放和模糊处理放在电脑端，P4 只保留渲染必需的数据。代价是精确同步仍受媒体样本和 网络延迟影响，目前没有往返时延补偿。
 
 防回退机制保存同曲已显示的最远播放位置，抵消滞后样本造成的高亮缩回。切歌重置；同曲语言切换和暂停／恢复保留进度，歌词偏移在播放位置之后单独应用。现有协议没有明确的用户拖动事件，因此以“后退至少 1.5 秒且连续 600ms 数据相符”推断回拖；较小回退等待实际进度追上。持续错误的位置仍可能被当作回拖，这不是对播放器事件的精确识别。
 
@@ -68,7 +70,7 @@ LYR1 帧格式为 `LYR1` 魔数、4 字节小端正文长度、4 字节小端 CR
 | `sync` | 只更新同一时间轴的播放位置、状态和偏移；不匹配时返回 `need_timeline` |
 | `art_begin/chunk/commit/clear` | 检查歌曲身份、偏移、长度和 CRC 后切换封面，拒绝乱序或不完整图片 |
 
-上位机将帧按最多 1024 字节写入，块间隔 4ms，避免 USB 接收环溢出。确认超时从整帧发送完成后计算；超时或串口异常会重连并重发时间轴。明确的 `ui_busy` 只稍后重试，保留连接。CRC 错误会重新寻找帧头，接收间隔超过 2 秒会清除未完整帧。字体缺失时保留握手，但拒绝歌词与封面更新。
+每帧 LYR1 封装成一个完整 WebSocket 二进制消息，使用 TCP 流控，移除 USB 写入限速。确认超时从发送完成后计算；超时或网络异常会重连并重发时间轴。明确的 `ui_busy` 只稍后重试，保留连接。CRC 错误会重新寻找帧头，接收间隔超过 2 秒会清除未完整帧。网络可用而字体缺失时保留握手，但拒绝歌词与封面更新。设备在 `/health` 提供只读诊断，同一时刻由一个同步客户端控制。
 
 ## SD 卡、内存与两路 USB
 
@@ -83,30 +85,30 @@ flowchart LR
     PC --> Eject[安全弹出后重启加载]
 ```
 
-`app_main()` 的顺序为：初始化屏幕和 LVGL、挂接触摸 → 挂载 SD 并读取两份字体 → 创建界面 → 卸载本地 FAT 并启动 MSC → 启动歌词通信。两份字体共 15,137,896 字节，常驻 32 MiB PSRAM；18/24/36px 字号共享这两份数据。封面和背景常驻约 162 KiB，切换时可能短暂保留两份。
+`app_main()` 的顺序为：初始化屏幕和 LVGL、挂接触摸 → 释放 C5 BOOT 并显式初始化 Hosted Slot 1／远程 Wi-Fi 驱动 → 挂载 SD Slot 0，读取两份字体和 wifi.json → 创建界面 → 卸载本地 FAT 并启动 MSC → 启动 WebSocket HTTP 服务和 Wi-Fi STA，等待 DHCP 地址。两份字体共 15,137,896 字节，常驻 32 MiB PSRAM；18/24/36px 字号共享这两份数据。封面和背景常驻约 162 KiB，切换时可能短暂保留两份。
 
-USB Serial/JTAG 用于烧录和歌词协议，Windows 上当前为 COM7；115200 只是串口打开参数，传输实际走 USB。独立 USB HS OTG 用于 MSC，把整张 SD 卡交给电脑，不能与本地 FAT 同时挂载。电脑安全弹出后不会自动重新挂载，更新字体需重启。固件不自动格式化、不管理运行中的 SD 热插拔；缺卡时 MSC 报告无介质。
+USB Serial/JTAG 仅用于烧录和诊断，Windows 上当前为 COM7；歌词数据已改走 WebSocket。独立 USB HS OTG 用于 MSC，把整张 SD 卡交给电脑，不能与本地 FAT 同时挂载。电脑安全弹出后不会自动重新挂载，更新字体或 wifi.json 需重启。固件不自动格式化、不管理运行中的 SD 热插拔；缺卡时 MSC 报告无介质。
 
 ## 并发与所有权
 
-- 桌面 GUI 主线程只负责交互；`SyncWorker` 在 QThread 中读取 API、处理串口及重试，媒体服务在独立 Python 进程中运行。启动器复用已有健康服务，仅回收自己创建的子进程。
+- 桌面 GUI 主线程只负责交互；`SyncWorker` 在 QThread 中读取 API、处理 WebSocket 及重试，媒体服务在独立 Python 进程中运行。启动器复用已有健康服务，仅回收自己创建的子进程。
 - 媒体服务异步轮询系统会话，后台线程匹配歌词；用歌曲 generation 避免迟到的歌词结果覆盖新歌，封面也校验歌曲身份。
-- P4 通信任务解码并检查请求，在 LVGL 锁内更新界面；LVGL 任务负责计时和渲染。封面提交前完成长度／CRC 校验，在锁内替换后释放旧图。
+- P4 HTTP 服务任务接收 WebSocket、解码并检查请求，在 LVGL 锁内更新界面；LVGL 任务负责计时和渲染；离线监视任务只向 HTTP 服务任务投递检查，协议状态保持单线程访问。Wi-Fi 事件任务更新 IP 状态，重连任务每5秒尝试恢复连接。封面提交前完成长度／CRC 校验，在锁内替换后释放旧图。
 - 触摸通过中断唤醒任务并缓存坐标，LVGL 读取缓存。MSC 任务在 FAT 卸载后访问块设备；字体此时已在 PSRAM，不再随机读卡。
 
 ## 依赖与构建边界
 
 | 环境 | 依赖 | 声明／入口 |
 | --- | --- | --- |
-| P4 固件 | ESP-IDF 5.5.4、C/C++（C++17）、LVGL 9.5.0、esp_lvgl_port 2.7.2、TinyUSB 0.21.0~1 | `main/idf_component.yml`、`dependencies.lock`、`scripts/build.cmd` |
-| 桌面同步 | Python 3.11、pyserial 3.5、PySide6 Essentials 6.8.3、Pillow 11.3.0、WinRT Python 3.2.1 系列 | `tools/requirements.txt`、`tools/lyrics_host/requirements.txt` |
+| P4 固件 | ESP-IDF 5.5.4、C/C++（C++17）、LVGL 9.5.0、esp_lvgl_port 2.7.2、TinyUSB 0.21.0~1、esp_hosted 2.12.9、esp_wifi_remote 1.6.1、IDF HTTP Server | `main/idf_component.yml`、`dependencies.lock`、`scripts/build.cmd` |
+| 桌面同步 | Python 3.11、websocket-client 1.8.0、PySide6 Essentials 6.8.3、Pillow 11.3.0、WinRT Python 3.2.1 系列 | `tools/requirements.txt`、`tools/lyrics_host/requirements.txt` |
 | QRC 解码 | PATH 中的 Node.js、随仓库保存的解码模块 | `tools/lyrics_host/decode_qrc.mjs` 及 `tools/lyrics_host/vendor/qrc/` |
 | Windows 仿真 | Visual Studio C++ 工具链、CMake、Ninja、Windows SDK/WIC、已有 LVGL 9.4 源码 | `simulator/CMakeLists.txt`、`scripts/preview.cmd` |
 | 字体生成／覆盖测试 | fonttools 4.67.0；指定 SHA-256 的 Noto Sans SC 源 TTF | `tools/requirements-fonts.txt`、`tools/build_fonts.py` |
 
 CMD 入口仍使用本机 `D:\Environments\ESP32P4Env\activate.bat` 与 `D:\Programs\VS2026\VC\Auxiliary\Build\vcvars64.bat`，仿真 LVGL 默认位于 `D:\Codes\Lvglsim\lv_port_pc_visual_studio\LvglPlatform\lvgl`。迁移机器时需调整这些入口／CMake 的 `LVGL_SOURCE_DIR`；运行现有字体不需要安装 fonttools 或访问 Windows 字体目录。
 
-目标硬件为 P4 v1.3、16 MiB Flash、32 MiB PSRAM、AXS15260 6.2 寸屏，逻辑画面为 1280×452，PPA 使用 270° 旋转。板级基线是参考仓库明确指定的 `origin/main`，不是其本地 `mipi_lcd` 或 P4X v3.x 工程。当前固件没有启用 C5、Wi-Fi 和音频；若未来接入 C5，必须统一管理与 SD 卡共享的 SDMMC Host 和双 Slot 生命周期。接线与历史来源见 [使用指南](USAGE.md#接线依据) 和 [来源说明](SOURCE_NOTES.md)。
+目标硬件为 P4 v1.3、16 MiB Flash、32 MiB PSRAM、AXS15260 6.2 寸屏，逻辑画面为 1280×452，PPA 使用 270° 旋转。板级基线是参考仓库明确指定的 `origin/main`，不是其本地 `mipi_lcd` 或 P4X v3.x 工程。当前固件启用 C5/Wi-Fi，未启用音频；Hosted 固定使用 Slot 1，SD 卡使用 Slot 0，清理不得调用全局 Host 反初始化。C5 已刷 Hosted 固件，不启用自动首刷。网络配置、地址和版本要求见 [联网指南](NETWORK.md)。接线与历史来源见 [使用指南](USAGE.md#接线依据) 和 [来源说明](SOURCE_NOTES.md)。
 
 ## 验证入口
 
@@ -115,9 +117,9 @@ CMD 入口仍使用本机 `D:\Environments\ESP32P4Env\activate.bat` 与 `D:\Prog
 ```bat
 scripts\build.cmd
 ctest --test-dir simulator\build --output-on-failure
-.venv\Scripts\python.exe -m pip install -r tools\requirements-fonts.txt
+.venv\Scripts\python.exe -m pip install -r tools\requirements-test.txt
 .venv\Scripts\python.exe -m unittest discover -s tests -v
 .venv\Scripts\python.exe -m unittest discover -s tools\lyrics_host -v
 ```
 
-首次构建仿真可运行 `scripts\preview.cmd`。CTest 覆盖时间轴、防回退、协议、MSC 块操作、模糊与图片解码、调色板；Python 测试覆盖媒体 API、缓存与翻译、USB 发送节奏、GUI 生命周期与设置、字体资源。历史上板记录单独保存在 [VALIDATION.md](VALIDATION.md)，软件测试不代替实机显示和接线验收。
+首次构建仿真可运行 `scripts\preview.cmd`。CTest 覆盖时间轴、防回退、协议、MSC 块操作、模糊与图片解码、调色板；Python 测试覆盖媒体 API、缓存与翻译、WebSocket 大包、重连和分片、GUI 生命周期与设置、字体资源。历史上板记录单独保存在 [VALIDATION.md](VALIDATION.md)，软件测试不代替实机显示和接线验收。

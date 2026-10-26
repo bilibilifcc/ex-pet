@@ -30,5 +30,27 @@ int main() {
     decoder.feed(frame.data(), frame.size(), accept);
     check(count == 4, "超时重置后恢复");
     check(encode(std::string(max_payload + 1, 'x')).empty(), "发送长度上限");
+    for (size_t size : {size_t(513), size_t(16517), size_t(160000), max_payload}) {
+        const std::string large(size, 'x');
+        auto bytes = encode(large);
+        Decoder websocket;
+        int accepted = 0;
+        websocket.feed(bytes.data(), bytes.size(), [&](const std::string &value) {
+            check(value == large, "WebSocket 大包内容完整");
+            ++accepted;
+        });
+        check(accepted == 1, "单次输入完整大帧不会被512字节限制丢弃");
+        auto twice = bytes;
+        twice.insert(twice.end(), bytes.begin(), bytes.end());
+        websocket.feed(twice.data(), twice.size(), [&](const std::string &value) {
+            check(value == large, "大包粘包正文完整");
+            ++accepted;
+        });
+        check(accepted == 3, "多个大包连续输入仍逐帧交付");
+        bytes.back() ^= 1;
+        bytes.insert(bytes.end(), frame.begin(), frame.end());
+        websocket.feed(bytes.data(), bytes.size(), accept);
+    }
+    check(count == 8, "损坏大包后恢复下一帧");
     std::puts("协议检查通过");
 }

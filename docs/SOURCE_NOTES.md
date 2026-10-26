@@ -1,5 +1,12 @@
 # 来源与移植范围
 
+## C5 / WebSocket 接入（2026-10-25）
+
+- 板卡[产品资料页](https://www.wanglinfeng.fun/products/esp32p4.html)和用户提供的本地 `SCH_P4X_2026-10-13.pdf` 用于核对 P4/C5、SDIO、U14 与 USB 分工。网页和原理图含较新板型信息，不能替代当前工程指定的 P4 v1.3 基线。
+- `main/network.cpp`、`common/wifi_settings.h` 为本工程新增实现；Hosted 显式初始化、C5 BOOT GPIO53、Slot 1 40MHz四线与 SD Slot 0 共存方式依据 `origin/main` 提交 `4cf793282843f5cb3d2eeb4f69572b2d35ac38fc` 的配置和启动流程。根 CMake 同样移除 Hosted 默认构造入口，改由应用控制初始化顺序。
+- ESP-Hosted 2.12.9 和 WiFi Remote 1.6.1 通过官方组件管理器获取，由 `dependencies.lock` 固定；WebSocket 服务使用本机 ESP-IDF 5.5.4 的 HTTP Server。未复制 C5 固件镜像，不启动 ROM SDIO 首刷或自动 OTA。
+- 上位机新增 `tools/websocket_transport.py`，使用 websocket-client 1.8.0；本地端到端测试使用 websockets 15.0.1，二者的许可证随依赖包保留。LYR1、逐字界面与封面逻辑沿用工程已有实现，外层数据链路由 USB 改为 WebSocket。
+
 ## 当前硬件的权威参考
 
 - 用户于2026-10-18明确：当前P4 v1.3开发板驱动以 [Gitee esp32-p4-c5-aibox 的 main 分支](https://gitee.com/Ergou-/esp32-p4-c5-aibox/tree/main) 为准，本地对应 `D:\Codes\LyricsScreen\esp32-p4-c5-aibox` 的 `origin/main`。核对提交：`4cf793282843f5cb3d2eeb4f69572b2d35ac38fc`。
