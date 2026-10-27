@@ -7,6 +7,7 @@
 #include "lyrics_ui.h"
 #include "app_ui.h"
 #include "battery.h"
+#include "clock_service.h"
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -38,6 +39,8 @@ extern "C" void app_main(void) {
 
     esp_err_t net = network_host_prepare();
     if (net != ESP_OK) ESP_LOGE("lyrics", "C5 Hosted 未就绪：%s", esp_err_to_name(net));
+    const bool network_ready = net == ESP_OK;
+    const ClockStyle initial_clock = clock_service_load_style();
 
     size_t regular_size = 0, medium_size = 0;
     void *regular = nullptr, *medium = nullptr;
@@ -58,7 +61,9 @@ extern "C" void app_main(void) {
         lv_obj_center(label);
         ESP_LOGE("lyrics", "字体未就绪，请将 sdcard/fonts 复制到内存卡根目录并重启");
     }
-    app_ui_create(lv_screen_active(), ready, {network_request_scan, network_request_connect});
+    ClockUiConfig clock = {initial_clock, clock_service_save_style, clock_service_time_ready,
+        ready ? regular : nullptr, ready ? regular_size : 0};
+    app_ui_create(lv_screen_active(), ready, {network_request_scan, network_request_connect}, clock);
     lvgl_port_unlock();
     ESP_LOGI("lyrics", "应用首页启动完成；空闲 PSRAM=%u 字节", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     esp_err_t battery = battery_start();
@@ -66,6 +71,8 @@ extern "C" void app_main(void) {
     esp_err_t msc = usb_msc_start();
     if (msc != ESP_OK) ESP_LOGE("lyrics", "USB 内存卡共享启动失败：%s", esp_err_to_name(msc));
     ESP_ERROR_CHECK(transport_start(ready));
+    esp_err_t clock_result = clock_service_start(network_ready);
+    if (clock_result != ESP_OK) ESP_LOGW("lyrics", "时钟服务未启动：%s", esp_err_to_name(clock_result));
     net = network_start();
     if (net != ESP_OK) ESP_LOGW("lyrics", "网络未启动：%s", esp_err_to_name(net));
 }

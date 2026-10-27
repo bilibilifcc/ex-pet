@@ -11,6 +11,11 @@ lv_obj_t *home_status, *settings_status, *network_list, *scan_button, *scan_note
 lv_obj_t *selection_title, *selection_note, *connect_button, *password_area, *keyboard, *password_error;
 lv_obj_t *show_password;
 lv_obj_t *battery_fill, *battery_caption;
+lv_obj_t *clock_settings, *clock_choice_note;
+std::vector<lv_obj_t *> clock_choices;
+ClockUiConfig clock_config;
+ClockStyle confirmed_style, pending_style;
+bool style_saving;
 const lv_font_t *small, *body, *title;
 bool localized, can_open_lyrics;
 AppWifiActions actions;
@@ -80,7 +85,7 @@ void enable(lv_obj_t *obj, bool enabled) {
 void long_press_exit(lv_event_t *event) {
     auto *active = lv_screen_active();
     // 密码键盘保留长按退格等操作；首页也不响应退出手势。
-    if (active != lyrics && active != settings_screen) return;
+    if (active != lyrics && active != settings_screen && active != clock_settings && active != clock_ui_screen()) return;
     auto *indev = static_cast<lv_indev_t *>(lv_event_get_user_data(event));
     if (lv_indev_get_press_moved(indev)) return;
     // 等待松手，避免这次长按在首页继续触发点击。
@@ -123,6 +128,37 @@ void open_settings(lv_event_t *) {
 
 void open_lyrics(lv_event_t *) {
     if (can_open_lyrics) lv_screen_load(lyrics);
+}
+
+void open_clock(lv_event_t *) { clock_ui_open(); }
+void open_clock_settings(lv_event_t *) { lv_screen_load(clock_settings); }
+void open_wifi_settings(lv_event_t *) { lv_screen_load(settings_screen); }
+
+void update_clock_choices(ClockStyle style) {
+    for (size_t i = 0; i < clock_choices.size(); ++i) {
+        auto *choice = clock_choices[i];
+        const auto &info = clock_ui_style_info(i);
+        lv_obj_set_style_bg_color(choice, lv_color_hex(info.id == style ? accent : 0x223941), 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(choice, 0), lv_color_hex(info.id == style ? background : foreground), 0);
+        enable(choice, !style_saving);
+    }
+}
+
+void choose_clock_style(lv_event_t *event) {
+    if (style_saving) return;
+    size_t index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
+    if (index >= clock_ui_style_count()) return;
+    ClockStyle style = clock_ui_style_info(index).id;
+    if (style == confirmed_style) return;
+    if (!clock_config.save_style || !clock_config.save_style(style)) {
+        lv_label_set_text(clock_choice_note, tr("暂时无法保存，请稍后重试", "Unable to save. Please retry."));
+        return;
+    }
+    pending_style = style;
+    style_saving = true;
+    clock_ui_set_style(style);
+    update_clock_choices(style);
+    lv_label_set_text(clock_choice_note, tr("正在保存时钟风格…", "Saving clock style..."));
 }
 
 void choose_network(lv_event_t *event) {
@@ -211,10 +247,12 @@ void connect_selected(lv_event_t *) {
 }
 } // namespace
 
-void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions callbacks) {
+void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions callbacks, const ClockUiConfig &clock) {
     lyrics = lyrics_screen;
     can_open_lyrics = lyrics_ready;
     actions = callbacks;
+    clock_config = clock;
+    confirmed_style = clock.initial;
     localized = lyrics_ui_small_font() != nullptr;
     small = localized ? lyrics_ui_small_font() : LV_FONT_DEFAULT;
     body = localized ? lyrics_ui_body_font() : LV_FONT_DEFAULT;
@@ -237,30 +275,42 @@ void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions ca
     lv_obj_add_flag(battery_fill, LV_OBJ_FLAG_HIDDEN);
     battery_caption = text(home, tr("电量 --", "Battery --"), 1022, 35, 218, small, muted);
     lv_obj_set_style_text_align(battery_caption, LV_TEXT_ALIGN_RIGHT, 0);
-    auto *settings_card = card(home, 40, 128, 584, 256);
+    clock_ui_create(clock);
+    auto *settings_card = card(home, 40, 128, 384, 256);
     lv_obj_add_flag(settings_card, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(settings_card, open_settings, LV_EVENT_CLICKED, nullptr);
     auto *settings_icon = card(settings_card, 28, 28, 72, 72);
     lv_obj_set_style_bg_color(settings_icon, lv_color_hex(0x29433F), 0);
     auto *icon = text(settings_icon, tr("设", "W"), 0, 0, 70, title, accent);
     lv_obj_set_style_text_align(icon, LV_TEXT_ALIGN_CENTER, 0); lv_obj_center(icon);
-    text(settings_card, tr("设置", "Settings"), 28, 124, 520, title);
-    text(settings_card, tr("搜寻 Wi-Fi、选择网络与配网", "Search networks and configure Wi-Fi"), 30, 188, 520, small, muted);
+    text(settings_card, tr("设置", "Settings"), 28, 124, 328, title);
+    text(settings_card, tr("Wi-Fi 配网 / 时钟风格", "Wi-Fi / Clock style"), 30, 188, 324, small, muted);
 
-    auto *lyrics_card = card(home, 656, 128, 584, 256);
+    auto *lyrics_card = card(home, 448, 128, 384, 256);
     lv_obj_add_flag(lyrics_card, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(lyrics_card, open_lyrics, LV_EVENT_CLICKED, nullptr);
     auto *lyrics_icon = card(lyrics_card, 28, 28, 72, 72);
     lv_obj_set_style_bg_color(lyrics_icon, lv_color_hex(0x29433F), 0);
     icon = text(lyrics_icon, tr("词", "L"), 0, 0, 70, title, accent);
     lv_obj_set_style_text_align(icon, LV_TEXT_ALIGN_CENTER, 0); lv_obj_center(icon);
-    text(lyrics_card, tr("歌词", "Lyrics"), 28, 124, 520, title);
-    text(lyrics_card, lyrics_ready ? tr("逐字歌词、专辑封面与双语显示", "Live lyrics, album artwork and translations") :
-         tr("请先向内存卡复制字体并重启", "Copy SD card fonts, then restart"), 30, 188, 520, small, muted);
+    text(lyrics_card, tr("歌词", "Lyrics"), 28, 124, 328, title);
+    text(lyrics_card, lyrics_ready ? tr("逐字歌词 / 封面 / 双语", "Live lyrics / Artwork") :
+         tr("请复制字体后重启", "Copy SD fonts and restart"), 30, 188, 324, small, muted);
+
+    auto *clock_card = card(home, 856, 128, 384, 256);
+    lv_obj_add_flag(clock_card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(clock_card, open_clock, LV_EVENT_CLICKED, nullptr);
+    auto *clock_icon = card(clock_card, 28, 28, 72, 72);
+    lv_obj_set_style_bg_color(clock_icon, lv_color_hex(0x29433F), 0);
+    icon = text(clock_icon, tr("时", "C"), 0, 0, 70, title, accent);
+    lv_obj_set_style_text_align(icon, LV_TEXT_ALIGN_CENTER, 0); lv_obj_center(icon);
+    text(clock_card, tr("时钟", "Clock"), 28, 124, 328, title);
+    text(clock_card, tr("自动校时 / 多种风格", "Network time / Styles"), 30, 188, 324, small, muted);
 
     settings_screen = screen();
     lv_obj_add_flag(settings_screen, LV_OBJ_FLAG_CLICKABLE);
     text(settings_screen, tr("设置 / Wi-Fi", "Settings / Wi-Fi"), 28, 21, 700, body);
+    button(settings_screen, tr("时钟风格", "Clock style"), 1060, 18, 196, 48, open_clock_settings);
     auto *list_panel = card(settings_screen, 24, 86, 490, 316);
     text(list_panel, tr("附近网络", "Nearby networks"), 18, 16, 300, body);
     scan_button = button(list_panel, tr("搜寻", "Search"), 358, 10, 110, 46, scan, true);
@@ -275,6 +325,25 @@ void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions ca
     connect_button = button(details, tr("输入密码并连接", "Enter password"), 28, 128, 250, 58, connect_selected, true);
     scan_note = text(details, tr("点击搜寻，查看附近可用的 Wi-Fi", "Tap Search to find available Wi-Fi networks."), 28, 210, 658, small, muted);
     settings_status = text(settings_screen, "", 28, 418, 1220, small, muted);
+
+    clock_settings = screen();
+    lv_obj_add_flag(clock_settings, LV_OBJ_FLAG_CLICKABLE);
+    text(clock_settings, tr("设置 / 时钟", "Settings / Clock"), 28, 21, 700, body);
+    button(clock_settings, "Wi-Fi", 1060, 18, 196, 48, open_wifi_settings);
+    auto *style_panel = card(clock_settings, 24, 86, 580, 316);
+    text(style_panel, tr("时钟风格", "Clock style"), 24, 18, 530, body);
+    for (size_t i = 0; i < clock_ui_style_count(); ++i) {
+        const auto &info = clock_ui_style_info(i);
+        auto *choice = button(style_panel, localized ? info.name_cn : info.name_en, 24, 72 + int(i) * 100, 532, 76, nullptr);
+        lv_obj_add_event_cb(choice, choose_clock_style, LV_EVENT_CLICKED, reinterpret_cast<void *>(i));
+        clock_choices.push_back(choice);
+    }
+    auto *clock_details = card(clock_settings, 628, 86, 628, 316);
+    text(clock_details, tr("自动记住你的选择", "Your selection is remembered"), 26, 28, 574, body);
+    auto *clock_help = text(clock_details, tr("风格即时生效，重启后保留。\n\n联网后自动校时，使用 UTC+8。\n\n首次校时前显示等待提示。", "Styles apply immediately and survive restarts.\n\nNetwork time uses UTC+8.\n\nThe clock waits for its first time sync."), 26, 86, 574, small, muted);
+    lv_label_set_long_mode(clock_help, LV_LABEL_LONG_WRAP);
+    clock_choice_note = text(clock_settings, tr("已选择并保存当前风格", "Current style selected"), 28, 418, 1220, small, muted);
+    update_clock_choices(confirmed_style);
 
     password_screen = screen();
     button(password_screen, tr("取消", "Cancel"), 24, 14, 120, 46, cancel_password);
@@ -363,4 +432,14 @@ void app_ui_update_battery(const BatteryState &state) {
         lv_obj_set_style_bg_color(battery_fill, lv_color_hex(color), 0);
         lv_obj_remove_flag(battery_fill, LV_OBJ_FLAG_HIDDEN);
     } else lv_obj_add_flag(battery_fill, LV_OBJ_FLAG_HIDDEN);
+}
+
+void app_ui_clock_style_saved(ClockStyle style, bool success) {
+    if (!clock_choice_note || !style_saving || style != pending_style) return;
+    style_saving = false;
+    if (success) confirmed_style = style;
+    else clock_ui_set_style(confirmed_style);
+    update_clock_choices(confirmed_style);
+    lv_label_set_text(clock_choice_note, success ? tr("已保存，重启后保留此风格", "Saved for the next startup") :
+        tr("保存失败，已恢复原风格，请重试", "Save failed. Previous style restored; please retry."));
 }
