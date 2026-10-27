@@ -24,13 +24,10 @@ def main():
         with Image.open(target / 'source' / f'{digit}.png') as image:
             frames.append(rgb565(image.resize((138, 400), Image.Resampling.LANCZOS)))
     with Image.open(target / 'source/dot.png') as image:
-        dot = image.convert('RGB').crop((70, 215, 90, 235)).convert('RGBA')
-    dot.putalpha(dot.getchannel('G').point(lambda value: min(255, max(0, (value - 45) * 4))))
-    background = Image.new('RGB', (20, 20), 'black')
-    background.paste(dot, (0, 0), dot)
-    frames.append(rgb565(background))
+        # 保留完整玻璃管与原图右下角的小数点，与数字管统一尺寸。
+        frames.append(rgb565(image.resize((138, 400), Image.Resampling.LANCZOS)))
     payload = b''.join(frames)
-    header = struct.pack('<4s6HI', b'NXI1', 138, 400, 10, 20, 20, 0, zlib.crc32(payload))
+    header = struct.pack('<4s6HI', b'NXI2', 138, 400, 10, 138, 400, 0, zlib.crc32(payload))
     result = target / 'nixie.bin'
     result.write_bytes(header + payload)
     (target / 'SHA256SUMS').write_text(f'{hashlib.sha256(result.read_bytes()).hexdigest()}  nixie.bin\n', encoding='ascii')

@@ -340,7 +340,7 @@ void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions ca
     }
     auto *clock_details = card(clock_settings, 628, 86, 628, 316);
     text(clock_details, tr("自动记住你的选择", "Your selection is remembered"), 26, 28, 574, body);
-    auto *clock_help = text(clock_details, tr("风格即时生效，重启后保留。\n\n联网后自动校时，使用 UTC+8。\n\n首次校时前显示等待提示。", "Styles apply immediately and survive restarts.\n\nNetwork time uses UTC+8.\n\nThe clock waits for its first time sync."), 26, 86, 574, small, muted);
+    auto *clock_help = text(clock_details, tr("风格即时生效，重启后保留。\n\n联网后自动校时，使用 UTC+8。\n\n首次校时前显示等待提示。\n\n辉光管单击触发世界线变动。", "Styles apply immediately and survive restarts.\n\nNetwork time uses UTC+8.\n\nThe clock waits for its first time sync.\n\nTap Nixie for a worldline shift."), 26, 86, 574, small, muted);
     lv_label_set_long_mode(clock_help, LV_LABEL_LONG_WRAP);
     clock_choice_note = text(clock_settings, tr("已选择并保存当前风格", "Current style selected"), 28, 418, 1220, small, muted);
     update_clock_choices(confirmed_style);

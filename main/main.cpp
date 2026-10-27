@@ -12,6 +12,7 @@
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "esp_random.h"
 
 extern "C" void app_main(void) {
     const auto *pd = &lcd_panel_axs15260_6_2in;
@@ -67,6 +68,7 @@ extern "C" void app_main(void) {
     ClockUiConfig clock = {initial_clock, clock_service_save_style, clock_service_time_ready,
         ready ? regular : nullptr, ready ? regular_size : 0};
     clock.nixie = nixie_assets;
+    clock.random_value = esp_random;
     app_ui_create(lv_screen_active(), ready, {network_request_scan, network_request_connect}, clock);
     lvgl_port_unlock();
     ESP_LOGI("lyrics", "应用首页启动完成；空闲 PSRAM=%u 字节", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));

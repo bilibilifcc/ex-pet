@@ -7,8 +7,12 @@ namespace {
 constexpr uint32_t bg = 0x101A21, fg = 0xD9E7E2, accent = 0x82E4B0, muted = 0x8FAAA2;
 lv_obj_t *root, *content, *date_label, *seconds_label, *time_label;
 lv_obj_t *segments[4][7];
-lv_obj_t *nixie_digits[6], *nixie_dots[2], *nixie_notice;
-int nixie_values[6];
+lv_obj_t *nixie_tubes[8], *nixie_notice;
+int nixie_values[8];
+constexpr int dot_value = 10;
+enum class WorldlinePhase { Clock, Scrambling, Holding };
+WorldlinePhase worldline_phase = WorldlinePhase::Clock;
+uint32_t worldline_started, worldline_hold_started, last_random_frame;
 const lv_font_t *small_font, *body_font, *number_font, *seconds_font;
 bool localized;
 ClockUiConfig source;
@@ -90,43 +94,82 @@ void build_nixie() {
         lv_obj_set_style_text_align(nixie_notice, LV_TEXT_ALIGN_CENTER, 0);
         return;
     }
-    // 与确认稿相同：六根玻璃管，无底座、标题、日期或额外状态。
-    const int positions[] = {114, 264, 496, 646, 878, 1028};
-    for (int i = 0; i < 6; ++i) {
-        nixie_digits[i] = lv_image_create(content);
-        lv_obj_set_pos(nixie_digits[i], positions[i], 25);
-        lv_image_set_src(nixie_digits[i], &source.nixie->digits[0]);
-        lv_obj_add_flag(nixie_digits[i], LV_OBJ_FLAG_HIDDEN);
+    // 八个等宽管位：钟表为 HH.MM.SS，世界线为 0.xxxxxx。
+    for (int i = 0; i < 8; ++i) {
+        nixie_tubes[i] = lv_image_create(content);
+        lv_obj_remove_flag(nixie_tubes[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_pos(nixie_tubes[i], 46 + 150 * i, 25);
+        lv_image_set_src(nixie_tubes[i], &source.nixie->digits[0]);
+        lv_obj_add_flag(nixie_tubes[i], LV_OBJ_FLAG_HIDDEN);
         nixie_values[i] = -1;
-    }
-    for (int i = 0; i < 2; ++i) {
-        nixie_dots[i] = lv_image_create(content);
-        lv_obj_set_pos(nixie_dots[i], i == 0 ? 439 : 821, 320);
-        lv_image_set_src(nixie_dots[i], &source.nixie->dot);
-        lv_obj_add_flag(nixie_dots[i], LV_OBJ_FLAG_HIDDEN);
     }
     nixie_notice = label(tr("等待联网校时", "Waiting for network time"), 240, 208, 800, body_font, muted);
     lv_obj_set_style_text_align(nixie_notice, LV_TEXT_ALIGN_CENTER, 0);
+}
+
+void set_nixie_tube(int index, int value) {
+    if (nixie_values[index] != value) {
+        const auto *image = value == dot_value ? &source.nixie->dot : &source.nixie->digits[value];
+        lv_image_set_src(nixie_tubes[index], image);
+        nixie_values[index] = value;
+    }
+    lv_obj_remove_flag(nixie_tubes[index], LV_OBJ_FLAG_HIDDEN);
+}
+
+uint32_t random_below(uint32_t limit) {
+    return source.random_value ? source.random_value() % limit : lv_rand(0, limit - 1);
+}
+
+bool render_worldline() {
+    if (worldline_phase == WorldlinePhase::Clock) return false;
+    if (worldline_phase == WorldlinePhase::Holding) {
+        if (lv_tick_elaps(worldline_hold_started) < 3000) return true;
+        worldline_phase = WorldlinePhase::Clock;
+        last_second = -1; // 立即重新读取当前系统时间，不恢复动画开始时的旧时间。
+        return false;
+    }
+    const uint32_t elapsed = lv_tick_elaps(worldline_started);
+    lv_obj_add_flag(nixie_notice, LV_OBJ_FLAG_HIDDEN);
+    if (worldline_phase == WorldlinePhase::Scrambling && elapsed >= 1000) {
+        // 严格位于0与1之间，保留六位小数；小数点占第二个完整玻璃管。
+        uint32_t fraction = 1 + random_below(999999);
+        set_nixie_tube(0, 0);
+        set_nixie_tube(1, dot_value);
+        for (int i = 7; i >= 2; --i) {
+            set_nixie_tube(i, fraction % 10);
+            fraction /= 10;
+        }
+        worldline_phase = WorldlinePhase::Holding;
+        worldline_hold_started = lv_tick_get();
+    } else if (worldline_phase == WorldlinePhase::Scrambling && lv_tick_elaps(last_random_frame) >= 40) {
+        last_random_frame = lv_tick_get();
+        // 包括原小数点在内的全部八管都暂时显示0～9。
+        for (int i = 0; i < 8; ++i) set_nixie_tube(i, random_below(10));
+    }
+    return true;
+}
+
+void click_worldline(lv_event_t *) {
+    if (selected != ClockStyle::Nixie || !source.nixie || worldline_phase != WorldlinePhase::Clock) return;
+    worldline_phase = WorldlinePhase::Scrambling;
+    worldline_started = lv_tick_get();
+    last_random_frame = worldline_started - 40;
+    render_worldline();
+}
+
+void clock_unloaded(lv_event_t *) {
+    worldline_phase = WorldlinePhase::Clock;
+    last_second = -1;
 }
 
 void render_nixie(const tm &local, bool ready) {
     if (!source.nixie) return;
     if (ready) lv_obj_add_flag(nixie_notice, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(nixie_notice, LV_OBJ_FLAG_HIDDEN);
-    int values[] = {local.tm_hour / 10, local.tm_hour % 10, local.tm_min / 10, local.tm_min % 10, local.tm_sec / 10, local.tm_sec % 10};
-    for (int i = 0; i < 6; ++i) {
-        if (!ready) lv_obj_add_flag(nixie_digits[i], LV_OBJ_FLAG_HIDDEN);
-        else {
-            if (values[i] != nixie_values[i]) {
-                lv_image_set_src(nixie_digits[i], &source.nixie->digits[values[i]]);
-                nixie_values[i] = values[i];
-            }
-            lv_obj_remove_flag(nixie_digits[i], LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-    for (auto *dot : nixie_dots) {
-        if (ready) lv_obj_remove_flag(dot, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(dot, LV_OBJ_FLAG_HIDDEN);
+    int values[] = {local.tm_hour / 10, local.tm_hour % 10, dot_value, local.tm_min / 10, local.tm_min % 10, dot_value, local.tm_sec / 10, local.tm_sec % 10};
+    for (int i = 0; i < 8; ++i) {
+        if (!ready) lv_obj_add_flag(nixie_tubes[i], LV_OBJ_FLAG_HIDDEN);
+        else set_nixie_tube(i, values[i]);
     }
 }
 
@@ -144,6 +187,7 @@ const Renderer &renderer() {
 
 void update(lv_timer_t *) {
     if (lv_screen_active() != root) return;
+    if (selected == ClockStyle::Nixie && render_worldline()) return;
     time_t now = std::time(nullptr);
     bool ready = source.time_ready && source.time_ready();
     if (now == last_second && ready == last_ready) return;
@@ -175,6 +219,7 @@ const ClockStyleInfo &clock_ui_style_info(size_t index) { return registry[index 
 lv_obj_t *clock_ui_screen() { return root; }
 
 void clock_ui_set_style(ClockStyle style) {
+    worldline_phase = WorldlinePhase::Clock;
     selected = clock_style_valid(style) ? style : ClockStyle::Minimal;
     lv_obj_clean(content);
     date_label = seconds_label = time_label = nullptr;
@@ -198,16 +243,19 @@ void clock_ui_create(const ClockUiConfig &config) {
     root = lv_obj_create(nullptr);
     lv_obj_set_style_bg_color(root, lv_color_hex(bg), 0);
     lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(root, click_worldline, LV_EVENT_SHORT_CLICKED, nullptr);
+    lv_obj_add_event_cb(root, clock_unloaded, LV_EVENT_SCREEN_UNLOADED, nullptr);
     content = lv_obj_create(root);
     lv_obj_remove_style_all(content);
     lv_obj_set_size(content, 1280, 452);
     lv_obj_remove_flag(content, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(content, LV_OBJ_FLAG_SCROLLABLE);
     clock_ui_set_style(config.initial);
-    lv_timer_create(update, 200, nullptr);
+    lv_timer_create(update, 40, nullptr);
 }
 
 void clock_ui_open() {
+    worldline_phase = WorldlinePhase::Clock;
     lv_screen_load(root);
     last_second = -1;
     update(nullptr);

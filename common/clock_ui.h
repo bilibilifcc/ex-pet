@@ -11,6 +11,7 @@ struct ClockUiConfig {
     const void *font_data = nullptr;
     size_t font_size = 0;
     const NixieAssets *nixie = nullptr;
+    uint32_t (*random_value)() = nullptr;
 };
 
 struct ClockStyleInfo {

@@ -3,7 +3,7 @@ idf_component_register(
     INCLUDE_DIRS "." "../common"
     REQUIRES esp_lcd esp_lcd_axs15260 esp_lvgl_port lvgl json fatfs sdmmc
         esp_driver_sdmmc esp_driver_gpio esp_driver_i2c esp_driver_usb_serial_jtag esp_psram esp_timer
-        usb espressif__tinyusb mbedtls esp_http_server esp_hosted esp_wifi esp_wifi_remote nvs_flash esp_netif esp_event)
+        usb espressif__tinyusb mbedtls esp_http_server esp_hosted esp_wifi esp_wifi_remote nvs_flash esp_netif esp_event esp_hw_support)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE LYRICS_ALBUM_COVER=1 LYRICS_BILINGUAL=1)
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)
 
