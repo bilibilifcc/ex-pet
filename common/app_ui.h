@@ -1,5 +1,6 @@
 #pragma once
 #include <lvgl.h>
+#include "battery_state.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -29,3 +30,4 @@ struct AppWifiActions {
 // 调用方持有 LVGL 锁；网络动作回调只能入队，不能阻塞显示任务。
 void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions actions);
 void app_ui_update_wifi(const AppWifiState &state);
+void app_ui_update_battery(const BatteryState &state);

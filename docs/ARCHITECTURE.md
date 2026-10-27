@@ -20,6 +20,7 @@
 | `sdcard/fonts/` | 两档静态 TTF、SHA-256 清单、字体许可和使用说明 |
 | `common/app_ui.cpp` | 应用首页、设置、密码键盘和歌词入口，复用歌词字体和主题 |
 | `main/network.cpp` | C5 网络初始化、扫描与连接队列、状态快照和 NVS 凭据保存 |
+| `main/battery.cpp`、`common/battery_state.h` | 复用触摸 I²C 总线读取 AXP2101，向首页右上角发布电量和充电状态 |
 | `sdcard/wifi.example.json` | 首次配网模板；没有有效 NVS 配置时读取卡根目录 `wifi.json`，连接成功后保存 |
 | `tests/` | Python 上位机测试与 C++ 核心算法测试 |
 | `docs/` | 使用指南、架构、来源说明和历史验证记录 |

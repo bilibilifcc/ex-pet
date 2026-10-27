@@ -10,6 +10,7 @@ lv_obj_t *home, *settings_screen, *password_screen, *lyrics;
 lv_obj_t *home_status, *settings_status, *network_list, *scan_button, *scan_note;
 lv_obj_t *selection_title, *selection_note, *connect_button, *password_area, *keyboard, *password_error;
 lv_obj_t *show_password;
+lv_obj_t *battery_fill, *battery_caption;
 const lv_font_t *small, *body, *title;
 bool localized, can_open_lyrics;
 AppWifiActions actions;
@@ -222,8 +223,20 @@ void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions ca
     home = screen();
     text(home, "Tick", 40, 24, 450, title);
     text(home, tr("应用", "Applications"), 42, 77, 500, small, muted);
-    home_status = text(home, tr("无线服务初始化中…", "Initializing Wi-Fi..."), 650, 44, 590, small, muted);
+    home_status = text(home, tr("无线服务初始化中…", "Initializing Wi-Fi..."), 650, 79, 590, small, muted);
     lv_obj_set_style_text_align(home_status, LV_TEXT_ALIGN_RIGHT, 0);
+    auto *battery_icon = card(home, 960, 35, 44, 24);
+    lv_obj_set_style_radius(battery_icon, 5, 0);
+    lv_obj_set_style_border_color(battery_icon, lv_color_hex(muted), 0);
+    auto *terminal = card(home, 1005, 42, 4, 10);
+    lv_obj_set_style_radius(terminal, 1, 0);
+    lv_obj_set_style_bg_color(terminal, lv_color_hex(muted), 0);
+    battery_fill = card(battery_icon, 3, 3, 36, 16);
+    lv_obj_set_style_radius(battery_fill, 2, 0);
+    lv_obj_set_style_border_width(battery_fill, 0, 0);
+    lv_obj_add_flag(battery_fill, LV_OBJ_FLAG_HIDDEN);
+    battery_caption = text(home, tr("电量 --", "Battery --"), 1022, 35, 218, small, muted);
+    lv_obj_set_style_text_align(battery_caption, LV_TEXT_ALIGN_RIGHT, 0);
     auto *settings_card = card(home, 40, 128, 584, 256);
     lv_obj_add_flag(settings_card, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(settings_card, open_settings, LV_EVENT_CLICKED, nullptr);
@@ -327,4 +340,27 @@ void app_ui_update_wifi(const AppWifiState &state) {
         render_networks();
     }
     update_selection();
+}
+
+void app_ui_update_battery(const BatteryState &state) {
+    if (!battery_caption) return;
+    char caption[96];
+    uint32_t color = muted;
+    if (!state.available) snprintf(caption, sizeof(caption), "%s", tr("电量不可用", "Battery unavailable"));
+    else if (!state.present) snprintf(caption, sizeof(caption), "%s", state.usb_power ?
+        tr("外接电源 / 无电池", "USB / No battery") : tr("未检测到电池", "No battery"));
+    else {
+        const char *status = state.charging ? tr("充电中", "Charging") : state.charged ?
+            tr("已充满", "Charged") : state.usb_power ? tr("外接电源", "USB") : "";
+        if (state.percent >= 0) snprintf(caption, sizeof(caption), "%d%%  %s", state.percent, status);
+        else snprintf(caption, sizeof(caption), "--%%  %s", status);
+        color = state.percent >= 0 && state.percent <= 20 && !state.charging ? 0xE4BC7A : accent;
+    }
+    lv_label_set_text(battery_caption, caption);
+    lv_obj_set_style_text_color(battery_caption, lv_color_hex(color), 0);
+    if (state.available && state.present && state.percent > 0) {
+        lv_obj_set_width(battery_fill, (36 * state.percent + 99) / 100);
+        lv_obj_set_style_bg_color(battery_fill, lv_color_hex(color), 0);
+        lv_obj_remove_flag(battery_fill, LV_OBJ_FLAG_HIDDEN);
+    } else lv_obj_add_flag(battery_fill, LV_OBJ_FLAG_HIDDEN);
 }

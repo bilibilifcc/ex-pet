@@ -58,6 +58,7 @@ scripts\run-gui.cmd
 | `docs/` | 使用、设计与验证文档 |
 
 - [Wi-Fi 与 WebSocket](docs/NETWORK.md)：配网、连接地址、链路和故障排查。
+- [电量显示](docs/BATTERY.md)：AXP2101 采样、首页状态和板级连线。
 - [使用与开发指南](docs/USAGE.md)：安装、字体、烧录、同步、仿真、接线与通信协议。
 - [架构设计](docs/ARCHITECTURE.md)：模块职责、数据流、并发、内存、依赖与设计取舍。
 - [驱动与代码来源](docs/SOURCE_NOTES.md)：P4 v1.3 板级基线、移植范围和第三方来源。
