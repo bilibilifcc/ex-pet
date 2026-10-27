@@ -8,6 +8,7 @@
 #include "app_ui.h"
 #include "battery.h"
 #include "clock_service.h"
+#include "clock_assets.h"
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -44,11 +45,13 @@ extern "C" void app_main(void) {
 
     size_t regular_size = 0, medium_size = 0;
     void *regular = nullptr, *medium = nullptr;
+    const NixieAssets *nixie_assets = nullptr;
     if (storage_mount() == ESP_OK) {
         esp_err_t settings = network_load_settings("/sdcard/wifi.json");
         if (settings != ESP_OK) ESP_LOGW("lyrics", "Wi-Fi 配置缺失或无效：%s", esp_err_to_name(settings));
         regular = storage_load_font("lyrics_regular.ttf", &regular_size);
         medium = storage_load_font("lyrics_medium.ttf", &medium_size);
+        nixie_assets = clock_assets_load();
     }
     bool ready = false;
     lvgl_port_lock(0);
@@ -63,6 +66,7 @@ extern "C" void app_main(void) {
     }
     ClockUiConfig clock = {initial_clock, clock_service_save_style, clock_service_time_ready,
         ready ? regular : nullptr, ready ? regular_size : 0};
+    clock.nixie = nixie_assets;
     app_ui_create(lv_screen_active(), ready, {network_request_scan, network_request_connect}, clock);
     lvgl_port_unlock();
     ESP_LOGI("lyrics", "应用首页启动完成；空闲 PSRAM=%u 字节", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));

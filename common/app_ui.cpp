@@ -334,7 +334,7 @@ void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions ca
     text(style_panel, tr("时钟风格", "Clock style"), 24, 18, 530, body);
     for (size_t i = 0; i < clock_ui_style_count(); ++i) {
         const auto &info = clock_ui_style_info(i);
-        auto *choice = button(style_panel, localized ? info.name_cn : info.name_en, 24, 72 + int(i) * 100, 532, 76, nullptr);
+        auto *choice = button(style_panel, localized ? info.name_cn : info.name_en, 24, 64 + int(i) * 80, 532, 64, nullptr);
         lv_obj_add_event_cb(choice, choose_clock_style, LV_EVENT_CLICKED, reinterpret_cast<void *>(i));
         clock_choices.push_back(choice);
     }

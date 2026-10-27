@@ -7,6 +7,8 @@ namespace {
 constexpr uint32_t bg = 0x101A21, fg = 0xD9E7E2, accent = 0x82E4B0, muted = 0x8FAAA2;
 lv_obj_t *root, *content, *date_label, *seconds_label, *time_label;
 lv_obj_t *segments[4][7];
+lv_obj_t *nixie_digits[6], *nixie_dots[2], *nixie_notice;
+int nixie_values[6];
 const lv_font_t *small_font, *body_font, *number_font, *seconds_font;
 bool localized;
 ClockUiConfig source;
@@ -82,10 +84,57 @@ void render_digital(const tm &local, bool ready) {
     }
 }
 
+void build_nixie() {
+    if (!source.nixie) {
+        nixie_notice = label(tr("辉光管素材未就绪\n请复制内存卡 clocks 目录后重启", "Nixie assets missing\nCopy the clocks folder to SD, then restart"), 240, 188, 800, body_font, muted);
+        lv_obj_set_style_text_align(nixie_notice, LV_TEXT_ALIGN_CENTER, 0);
+        return;
+    }
+    // 与确认稿相同：六根玻璃管，无底座、标题、日期或额外状态。
+    const int positions[] = {114, 264, 496, 646, 878, 1028};
+    for (int i = 0; i < 6; ++i) {
+        nixie_digits[i] = lv_image_create(content);
+        lv_obj_set_pos(nixie_digits[i], positions[i], 25);
+        lv_image_set_src(nixie_digits[i], &source.nixie->digits[0]);
+        lv_obj_add_flag(nixie_digits[i], LV_OBJ_FLAG_HIDDEN);
+        nixie_values[i] = -1;
+    }
+    for (int i = 0; i < 2; ++i) {
+        nixie_dots[i] = lv_image_create(content);
+        lv_obj_set_pos(nixie_dots[i], i == 0 ? 439 : 821, 320);
+        lv_image_set_src(nixie_dots[i], &source.nixie->dot);
+        lv_obj_add_flag(nixie_dots[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    nixie_notice = label(tr("等待联网校时", "Waiting for network time"), 240, 208, 800, body_font, muted);
+    lv_obj_set_style_text_align(nixie_notice, LV_TEXT_ALIGN_CENTER, 0);
+}
+
+void render_nixie(const tm &local, bool ready) {
+    if (!source.nixie) return;
+    if (ready) lv_obj_add_flag(nixie_notice, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_remove_flag(nixie_notice, LV_OBJ_FLAG_HIDDEN);
+    int values[] = {local.tm_hour / 10, local.tm_hour % 10, local.tm_min / 10, local.tm_min % 10, local.tm_sec / 10, local.tm_sec % 10};
+    for (int i = 0; i < 6; ++i) {
+        if (!ready) lv_obj_add_flag(nixie_digits[i], LV_OBJ_FLAG_HIDDEN);
+        else {
+            if (values[i] != nixie_values[i]) {
+                lv_image_set_src(nixie_digits[i], &source.nixie->digits[values[i]]);
+                nixie_values[i] = values[i];
+            }
+            lv_obj_remove_flag(nixie_digits[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    for (auto *dot : nixie_dots) {
+        if (ready) lv_obj_remove_flag(dot, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(dot, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 struct Renderer { ClockStyleInfo info; void (*build)(); void (*render)(const tm &, bool); };
 const Renderer registry[] = {
     {{ClockStyle::Minimal, "极简数字", "Minimal", "大号数字，日期与星期分栏显示", "Large time with a separate date column"}, build_minimal, render_minimal},
-    {{ClockStyle::Digital, "数码管", "Digital", "绿色七段数码管，独立显示秒钟", "Mint seven-segment digits with seconds"}, build_digital, render_digital}
+    {{ClockStyle::Digital, "数码管", "Digital", "绿色七段数码管，独立显示秒钟", "Mint seven-segment digits with seconds"}, build_digital, render_digital},
+    {{ClockStyle::Nixie, "辉光管", "Nixie", "黑底玻璃管，时.分.秒", "Glass tubes on black, HH.MM.SS"}, build_nixie, render_nixie}
 };
 
 const Renderer &renderer() {
@@ -103,6 +152,7 @@ void update(lv_timer_t *) {
     tm local = {};
     if (ready && !localtime_r(&now, &local)) ready = false;
     renderer().render(local, ready);
+    if (selected == ClockStyle::Nixie) return;
     char seconds[24], date[128];
     if (ready) {
         snprintf(seconds, sizeof(seconds), selected == ClockStyle::Digital ? "%02d SEC" : "%02d", local.tm_sec);
@@ -127,6 +177,8 @@ lv_obj_t *clock_ui_screen() { return root; }
 void clock_ui_set_style(ClockStyle style) {
     selected = clock_style_valid(style) ? style : ClockStyle::Minimal;
     lv_obj_clean(content);
+    date_label = seconds_label = time_label = nullptr;
+    lv_obj_set_style_bg_color(root, lv_color_hex(selected == ClockStyle::Nixie ? 0x000000 : bg), 0);
     renderer().build();
     last_second = -1;
     update(nullptr);

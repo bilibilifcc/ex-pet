@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.cpp" "network.cpp" "battery.cpp" "clock_service.cpp" "storage.c" "usb_msc.c" "transport.cpp" "artwork_transfer.cpp" "axs15260_6_2in_lcd.c" "../common/lyrics_ui.cpp" "../common/app_ui.cpp" "../common/clock_ui.cpp"
+    SRCS "main.cpp" "network.cpp" "battery.cpp" "clock_service.cpp" "clock_assets.cpp" "storage.c" "usb_msc.c" "transport.cpp" "artwork_transfer.cpp" "axs15260_6_2in_lcd.c" "../common/lyrics_ui.cpp" "../common/app_ui.cpp" "../common/clock_ui.cpp"
     INCLUDE_DIRS "." "../common"
     REQUIRES esp_lcd esp_lcd_axs15260 esp_lvgl_port lvgl json fatfs sdmmc
         esp_driver_sdmmc esp_driver_gpio esp_driver_i2c esp_driver_usb_serial_jtag esp_psram esp_timer

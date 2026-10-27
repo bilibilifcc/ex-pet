@@ -22,6 +22,7 @@
 | `main/network.cpp` | C5 网络初始化、扫描与连接队列、状态快照和 NVS 凭据保存 |
 | `main/battery.cpp`、`common/battery_state.h` | 复用触摸 I²C 总线读取 AXP2101，向首页右上角发布电量和充电状态 |
 | `main/clock_service.cpp`、`common/clock_ui.cpp` | SNTP 自动校时、时钟风格持久化与可扩展的渲染注册表 |
+| `main/clock_assets.cpp`、`sdcard/clocks/nixie/` | 启动时校验并加载辉光管 RGB565 包到 PSRAM，运行期不访问 SD |
 | `sdcard/wifi.example.json` | 首次配网模板；没有有效 NVS 配置时读取卡根目录 `wifi.json`，连接成功后保存 |
 | `tests/` | Python 上位机测试与 C++ 核心算法测试 |
 | `docs/` | 使用指南、架构、来源说明和历史验证记录 |

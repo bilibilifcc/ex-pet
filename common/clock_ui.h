@@ -1,5 +1,6 @@
 #pragma once
 #include "clock_style.h"
+#include "nixie_assets.h"
 #include <lvgl.h>
 #include <cstddef>
 
@@ -9,6 +10,7 @@ struct ClockUiConfig {
     bool (*time_ready)() = nullptr;
     const void *font_data = nullptr;
     size_t font_size = 0;
+    const NixieAssets *nixie = nullptr;
 };
 
 struct ClockStyleInfo {
