@@ -1,0 +1,21 @@
+#pragma once
+#include <lvgl.h>
+#include <cstddef>
+
+// 描述对象及字符串必须保持到重启；所有调用均须持有 LVGL 锁。
+struct AppDefinition {
+    const char *id;
+    const char *name_cn, *name_en;
+    const char *icon_cn, *icon_en;
+    const char *description_cn, *description_en;
+    lv_obj_t *(*create)(); // 首次打开创建；返回常驻的顶层 screen
+    void (*enter)() = nullptr;
+    void (*leave)() = nullptr;
+    bool (*available)() = nullptr;
+};
+
+bool app_manager_init(lv_obj_t *home, const AppDefinition *definitions, size_t count);
+bool app_manager_open(const char *id);
+void app_manager_home();
+// 多页应用的子页面须绑定所属应用；密码键盘等页面可禁用长按退出。
+bool app_manager_bind_page(const char *id, lv_obj_t *screen, bool long_press_home = true);

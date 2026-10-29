@@ -19,7 +19,14 @@ struct MusicSnapshot {
     std::array<uint8_t, 32> spectrum{};
 };
 enum class MusicCommand { Play, Toggle, Previous, Next, Seek, Scan, Usb, Volume, UsbExit };
+struct MusicSpectrumSnapshot {
+    bool playing = false;
+    uint32_t track_revision = 0;
+    std::array<uint8_t, 32> bands{};
+    uint32_t analyses = 0, analysis_us = 0, analysis_max_us = 0;
+};
 struct MusicActions {
     bool (*request)(MusicCommand, int) = nullptr;
     bool (*snapshot)(MusicSnapshot &) = nullptr;
+    bool (*spectrum)(MusicSpectrumSnapshot &) = nullptr;
 };

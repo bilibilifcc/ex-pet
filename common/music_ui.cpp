@@ -1,13 +1,20 @@
+#include "app_theme.h"
 #include "music_ui.h"
 #include "lyrics_ui.h"
 #include <algorithm>
 #include <cstdio>
+#include <cmath>
+#include <atomic>
 
 namespace {
-constexpr uint32_t bg = 0x101A21, panel = 0x1A2C34, accent = 0x82E4B0, fg = 0xD9E7E2, muted = 0x8FAAA2;
+lv_timer_t *refresh_timer, *spectrum_timer;
+constexpr auto bg = app_theme::background, panel = app_theme::panel, accent = app_theme::accent, fg = app_theme::foreground, muted = app_theme::muted;
 lv_obj_t *screen, *title, *position, *duration, *progress, *play_label, *mode, *notice;
 lv_obj_t *display, *lyric_root, *lyric_labels[5], *highlight_box, *highlight, *translation;
-lv_obj_t *spectrum_root, *bars[32], *peaks[32];
+lv_obj_t *spectrum_root, *spectrum_plot;
+int bar_heights[32]{}, peak_tops[32]{};
+std::atomic<uint32_t> spectrum_tick_ms{0}, spectrum_max_gap_ms{0};
+bool spectrum_timing_started;
 lv_obj_t *shade, *drawer, *song_list, *count_label, *volume_slider, *volume_label;
 MusicActions actions;
 MusicSnapshot state;
@@ -16,7 +23,9 @@ int list_selection = -2;
 bool fft, dragging;
 bool volume_dragging, volume_dirty, volume_editing, volume_inflight;
 int pending_volume = 45, submitted_volume = 45;
-uint8_t levels[32]{}, peak_levels[32]{};
+float levels[32]{}, peak_levels[32]{};
+uint32_t peak_until[32]{}, spectrum_tick_at, spectrum_track = UINT32_MAX;
+void spectrum_tick(lv_timer_t *);
 const lv_font_t *small, *body, *large;
 
 lv_obj_t *label(lv_obj_t *parent, const char *value, int x, int y, int w, const lv_font_t *font, uint32_t color = fg) {
@@ -73,6 +82,12 @@ void rebuild_list() {
 void open_list(lv_event_t *) { rebuild_list(); visibility(shade, true); visibility(drawer, true); }
 void toggle(lv_event_t *) {
     fft = !fft; visibility(lyric_root, !fft); visibility(spectrum_root, fft);
+    if (fft) {
+        spectrum_timing_started = false;
+        spectrum_tick_at = lv_tick_get();
+        lv_timer_resume(spectrum_timer);
+        spectrum_tick(nullptr);
+    } else lv_timer_pause(spectrum_timer);
     lv_label_set_text(mode, fft ? "频谱 · 单击切换" : "歌词 · 单击切换");
 }
 void control(lv_event_t *event) { request(static_cast<MusicCommand>(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)))); }
@@ -112,7 +127,6 @@ void tick(lv_timer_t *) {
     if (lv_screen_active() != screen || !actions.snapshot || !actions.snapshot(state)) return;
     if (track_revision != state.track_revision) {
         track_revision = state.track_revision; lv_label_set_text(title, state.title.empty() ? "音乐" : state.title.c_str());
-        std::fill(std::begin(levels), std::end(levels), 0); std::fill(std::begin(peak_levels), std::end(peak_levels), 0);
     }
     lv_label_set_text(notice, state.message.c_str());
     lv_label_set_text(play_label, state.playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
@@ -129,22 +143,83 @@ void tick(lv_timer_t *) {
     if (!dragging) lv_slider_set_value(progress, state.duration_ms ? std::min<uint64_t>(1000, uint64_t(state.position_ms) * 1000 / state.duration_ms) : 0, LV_ANIM_OFF);
     if (state.duration_ms) lv_obj_remove_state(progress, LV_STATE_DISABLED); else lv_obj_add_state(progress, LV_STATE_DISABLED);
     if (!lv_obj_has_flag(drawer, LV_OBJ_FLAG_HIDDEN)) rebuild_list();
-    for (int i = 0; i < 5; ++i) if (state.lyrics[i] != lv_label_get_text(lyric_labels[i])) lv_label_set_text(lyric_labels[i], state.lyrics[i].c_str());
-    lv_label_set_text(highlight, state.lyrics[2].c_str());
-    lv_obj_set_style_text_color(lyric_labels[2], lv_color_hex(state.word_progress < 0 ? accent : 0x59766B), 0);
-    lv_point_t size;
-    lv_text_get_size(&size, state.lyrics[2].c_str(), large, 0, 0, 860, LV_TEXT_FLAG_NONE);
-    int left = std::max(0, int((860 - size.x) / 2));
-    lv_obj_set_x(highlight_box, left); lv_obj_set_x(highlight, -left);
-    lv_obj_set_width(highlight_box, std::max(1, int(size.x * std::max(0.0f, state.word_progress))));
-    visibility(highlight_box, state.word_progress >= 0);
-    lv_label_set_text(translation, state.translation.c_str());
-    if (fft) for (int i = 0; i < 32; ++i) {
-        levels[i] = std::max<int>(state.spectrum[i], std::max(0, levels[i] - 8));
-        peak_levels[i] = std::max<int>(levels[i], std::max(0, peak_levels[i] - 2));
-        int height = std::max(2, levels[i] * 230 / 100);
-        lv_obj_set_height(bars[i], height); lv_obj_set_y(bars[i], 250 - height);
-        lv_obj_set_y(peaks[i], std::max(0, 244 - peak_levels[i] * 230 / 100));
+    // 频谱显示时不计算隐藏歌词的字形尺寸和逐字高亮。
+    if (!fft) {
+        for (int i = 0; i < 5; ++i) if (state.lyrics[i] != lv_label_get_text(lyric_labels[i])) lv_label_set_text(lyric_labels[i], state.lyrics[i].c_str());
+        lv_label_set_text(highlight, state.lyrics[2].c_str());
+        lv_obj_set_style_text_color(lyric_labels[2], lv_color_hex(state.word_progress < 0 ? accent : 0x59766B), 0);
+        lv_point_t size;
+        lv_text_get_size(&size, state.lyrics[2].c_str(), large, 0, 0, 860, LV_TEXT_FLAG_NONE);
+        int left = std::max(0, int((860 - size.x) / 2));
+        lv_obj_set_x(highlight_box, left); lv_obj_set_x(highlight, -left);
+        lv_obj_set_width(highlight_box, std::max(1, int(size.x * std::max(0.0f, state.word_progress))));
+        visibility(highlight_box, state.word_progress >= 0);
+        lv_label_set_text(translation, state.translation.c_str());
+    }
+}
+
+void spectrum_tick(lv_timer_t *) {
+    if (!fft || lv_screen_active() != screen) return;
+    MusicSpectrumSnapshot frame;
+    if (actions.spectrum) {
+        if (!actions.spectrum(frame)) return;
+    } else {
+        frame.playing = state.playing;
+        frame.track_revision = state.track_revision;
+        frame.bands = state.spectrum;
+    }
+    const uint32_t now = lv_tick_get();
+    uint32_t interval = now - spectrum_tick_at;
+    if (spectrum_timing_started) {
+        spectrum_tick_ms.store(interval, std::memory_order_relaxed);
+        uint32_t maximum = spectrum_max_gap_ms.load(std::memory_order_relaxed);
+        if (interval > maximum) spectrum_max_gap_ms.store(interval, std::memory_order_relaxed);
+    }
+    spectrum_timing_started = true;
+    float elapsed = std::clamp<uint32_t>(interval, 1, 100);
+    spectrum_tick_at = now;
+    if (spectrum_track != frame.track_revision) {
+        spectrum_track = frame.track_revision;
+        std::fill(std::begin(levels), std::end(levels), 0);
+        std::fill(std::begin(peak_levels), std::end(peak_levels), 0);
+        std::fill(std::begin(peak_until), std::end(peak_until), now);
+    }
+    const float attack = 1 - expf(-elapsed / 24);
+    bool changed = false;
+    for (size_t i = 0; i < 32; ++i) {
+        float target = frame.playing ? frame.bands[i] : 0;
+        levels[i] = target > levels[i] ? levels[i] + (target - levels[i]) * attack :
+            std::max(target, levels[i] - elapsed * .16f);
+        if (levels[i] >= peak_levels[i]) {
+            peak_levels[i] = levels[i]; peak_until[i] = now + 130;
+        } else if (int32_t(now - peak_until[i]) >= 0)
+            peak_levels[i] = std::max(levels[i], peak_levels[i] - elapsed * .045f);
+        int height = std::max(2, int(lroundf(levels[i] * 230 / 100)));
+        if (bar_heights[i] != height) { bar_heights[i] = height; changed = true; }
+        int top = std::max(0, int(lroundf(244 - peak_levels[i] * 230 / 100)));
+        if (peak_tops[i] != top) { peak_tops[i] = top; changed = true; }
+    }
+    // 一次标记一个区域，避免64个控件多次失效撑满LVGL的32项脏区队列后整屏重绘。
+    if (changed) lv_obj_invalidate(spectrum_plot);
+}
+
+void draw_spectrum(lv_event_t *event) {
+    auto *layer = lv_event_get_layer(event);
+    lv_area_t bounds;
+    lv_obj_get_coords(spectrum_plot, &bounds);
+    lv_draw_rect_dsc_t rect;
+    lv_draw_rect_dsc_init(&rect);
+    rect.bg_color = lv_color_hex(accent);
+    rect.bg_opa = LV_OPA_COVER;
+    // 实心矩形不使用渐变、圆角或透明层，保留原有绿色主题。
+    for (size_t i = 0; i < 32; ++i) {
+        int x = bounds.x1 + 20 + int(i) * 26;
+        int height = std::max(2, bar_heights[i]);
+        lv_area_t bar = {x, bounds.y1 + 250 - height, x + 15, bounds.y1 + 249};
+        lv_draw_rect(layer, &rect, &bar);
+        int top = peak_tops[i];
+        lv_area_t peak = {x, bounds.y1 + top, x + 15, bounds.y1 + top + 1};
+        lv_draw_rect(layer, &rect, &peak);
     }
 }
 } // namespace
@@ -172,12 +247,10 @@ void music_ui_create(MusicActions callbacks) {
     visibility(highlight_box, false);
     translation = label(lyric_root, "", 0, 178, 860, small, muted); lv_obj_set_style_text_align(translation, LV_TEXT_ALIGN_CENTER, 0);
     spectrum_root = box(display, 0, 0, 866, 300, bg); visibility(spectrum_root, false);
-    for (int i = 0; i < 32; ++i) {
-        bars[i] = box(spectrum_root, 20 + i * 26, 248, 16, 2, accent, 2);
-        lv_obj_set_style_bg_grad_color(bars[i], lv_color_hex(0x326A5A), 0);
-        lv_obj_set_style_bg_grad_dir(bars[i], LV_GRAD_DIR_VER, 0);
-        peaks[i] = box(spectrum_root, 20 + i * 26, 242, 16, 2, accent);
-    }
+    spectrum_plot = box(spectrum_root, 0, 0, 866, 252, bg);
+    std::fill(std::begin(bar_heights), std::end(bar_heights), 2);
+    std::fill(std::begin(peak_tops), std::end(peak_tops), 244);
+    lv_obj_add_event_cb(spectrum_plot, draw_spectrum, LV_EVENT_DRAW_MAIN, nullptr);
     label(spectrum_root, "低频", 20, 268, 170, small, muted);
     auto *mid = label(spectrum_root, "中频", 348, 268, 170, small, muted); lv_obj_set_style_text_align(mid, LV_TEXT_ALIGN_CENTER, 0);
     auto *high = label(spectrum_root, "高频", 670, 268, 170, small, muted); lv_obj_set_style_text_align(high, LV_TEXT_ALIGN_RIGHT, 0);
@@ -216,7 +289,26 @@ void music_ui_create(MusicActions callbacks) {
     lv_obj_set_pos(song_list, 24, 86); lv_obj_set_size(song_list, 452, 272); lv_obj_set_scroll_dir(song_list, LV_DIR_VER);
     button(drawer, "刷新", 370, 378, 104, 52, refresh);
     visibility(shade, false); visibility(drawer, false);
-    lv_timer_create(tick, 60, nullptr);
+    refresh_timer = lv_timer_create(tick, 60, nullptr);
+    lv_timer_pause(refresh_timer);
+    spectrum_timer = lv_timer_create(spectrum_tick, 33, nullptr);
+    lv_timer_pause(spectrum_timer);
 }
 lv_obj_t *music_ui_screen() { return screen; }
-void music_ui_open() { if (screen) { lv_screen_load(screen); request(MusicCommand::Scan); tick(nullptr); } }
+void music_ui_enter() {
+    lv_timer_resume(refresh_timer);
+    spectrum_timing_started = false;
+    spectrum_tick_at = lv_tick_get();
+    if (fft) { lv_timer_resume(spectrum_timer); spectrum_tick(nullptr); }
+    request(MusicCommand::Scan);
+    tick(nullptr);
+}
+void music_ui_leave() {
+    if (refresh_timer) lv_timer_pause(refresh_timer);
+    if (spectrum_timer) lv_timer_pause(spectrum_timer);
+}
+
+MusicUiTiming music_ui_timing() {
+    return {spectrum_tick_ms.load(std::memory_order_relaxed),
+            spectrum_max_gap_ms.load(std::memory_order_relaxed)};
+}

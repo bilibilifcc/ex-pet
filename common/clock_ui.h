@@ -23,5 +23,6 @@ const ClockStyleInfo &clock_ui_style_info(size_t index);
 // 均由调用方持有 LVGL 锁。时钟风格只负责构建与渲染，不访问网络或 NVS。
 void clock_ui_create(const ClockUiConfig &config);
 void clock_ui_set_style(ClockStyle style);
-void clock_ui_open();
+void clock_ui_enter();
+void clock_ui_leave();
 lv_obj_t *clock_ui_screen();

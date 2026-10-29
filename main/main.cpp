@@ -71,7 +71,7 @@ extern "C" void app_main(void) {
     clock.nixie = nixie_assets;
     clock.random_value = esp_random;
     app_ui_create(lv_screen_active(), ready, {network_request_scan, network_request_connect}, clock,
-        {music_player_request, music_player_snapshot});
+        {music_player_request, music_player_snapshot, music_player_spectrum});
     lvgl_port_unlock();
     ESP_LOGI("lyrics", "应用首页启动完成；PSRAM=%u，内部空闲=%u，内部最大块=%u 字节",
         unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),

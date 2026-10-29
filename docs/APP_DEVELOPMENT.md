@@ -1,0 +1,85 @@
+# 应用开发
+
+新增应用按“界面模块 → 注册表 → 构建清单”接入。首页、长按返回和页面生命周期由框架统一处理，无需在首页追加按钮或维护退出页面名单。
+
+## 分层与调用
+
+```mermaid
+flowchart TD
+    Main[main.cpp：硬件与后台服务启动] --> Services[AppServices：服务回调与资源引用]
+    Services --> Registry[apps/app_registry.cpp：内置应用装配]
+    Registry --> Home[app_ui.cpp：按注册表生成首页]
+    Home -->|应用 ID| Manager[app_manager：导航与生命周期]
+    Manager -->|首次 create| App[应用界面模块]
+    Manager -->|enter / leave| Refresh[恢复 / 暂停界面刷新]
+    App -->|非阻塞命令| Worker[Wi-Fi / 音乐 / 时钟后台服务]
+    Worker -->|状态快照或持锁通知| App
+```
+
+| 文件 | 责任 |
+| --- | --- |
+| `common/app_manager.h/.cpp` | 根据稳定 ID 打开应用，缓存首次创建的 screen，绑定子页面，统一长按返回 |
+| `common/apps/app_registry.cpp` | 名称、图标文字、说明、工厂及生命周期回调；适配各应用所需服务 |
+| `common/app_services.h` | Wi-Fi 命令、音乐命令／快照、时钟配置及启动资源引用 |
+| `common/app_theme.h` | 深色／绿色主题色及文字、屏幕、卡片组件 |
+| `common/app_ui.cpp` | 启动器、电量及网络摘要；不再包含设置业务 |
+| `common/apps/settings_app.cpp` | Wi-Fi、密码键盘、时钟风格和 USB 文件模式 |
+| `common/lyrics_ui.cpp`、`music_ui.cpp`、`clock_ui.cpp` | 各自界面与显示状态；音乐解码等后台任务仍在 `main/` |
+
+## 生命周期约定
+
+- `create()` 只在首次打开时执行，创建并返回顶层 screen，**不要自行加载页面**。新建界面定时器后先暂停。
+- `enter()` 在 `SCREEN_LOADED` 时执行，恢复定时器并立即刷新。`leave()` 在旧页 `SCREEN_UNLOAD_START` 时执行，先暂停界面工作；这一顺序避免同应用换页时，新页面刚恢复的定时器又被旧页面暂停。
+- 应用切换统一调用 `app_manager_open("id")`；返回首页调用 `app_manager_home()`。同一应用已在主页面时再次打开不会重复创建或进入。
+- 子页面创建后调用 `app_manager_bind_page("id", page)`，再用 `lv_screen_load(page)` 切换。每个绑定页面都会收到所属应用的进入／离开回调；应用可检查当前页面来决定刷新哪些内容。密码键盘用第三参数 `false` 保留长按操作。
+- 所有管理器和界面调用必须持有 LVGL 锁；LVGL 事件和定时器回调已在显示任务中。网络／音频工作通过非阻塞命令交给后台任务，禁止在界面回调里扫描、连接 Wi-Fi 或读取整首音乐。
+- `leave()` 只处理界面工作。音乐离开后继续播放，实时歌词继续接收；这些后台服务的生命周期由固件入口管理。
+- 当前采用**首次创建、常驻复用**。离开不删除 screen、不释放其字体和素材；这能延后首次内存分配，并暂停音乐、时钟、设置页的隐藏刷新，但不是退出后回收全部内存。歌词界面仍启动时创建以接收实时数据，保留现有隐藏绘制判断。
+
+注册表及其字符串必须保持到重启，不可传入栈上临时数组。当前最多16个应用、32个页面，超限／重复 ID 会拒绝初始化或绑定；新增到上限时再调整容量。所有 screen 由应用保留，当前不支持动态卸载或热插拔。
+
+## 新增一个应用
+
+1. 在 `common/apps/` 创建 `example_app.h/.cpp`，提供工厂及进入／离开接口。复用 `app_theme` 和现有字体，避免每个应用重复加载字体。
+2. 在 `apps/app_registry.cpp` 添加一项定义，在适配工厂里注入需要的服务。`available` 可选，用于资源或能力未就绪时禁用入口；当前首页只在启动时计算禁用状态，打开时管理器再次检查。
+3. 在 `main/CMakeLists.txt` 的 `SRCS` 加入源文件。首页会按登记顺序自动增加卡片，超过四个可横向滑动。
+4. 运行 `scripts\build.cmd`。本项目不执行仿真或自动界面测试；用户授权烧录后手动验收进入、长按返回、再次进入、后台任务及 USB 文件模式。
+
+下面是界面模块的最小实现示例，头文件声明对应的三个函数即可：
+
+```cpp
+#include "example_app.h"
+#include "app_theme.h"
+#include "lyrics_ui.h"
+
+namespace {
+lv_obj_t *root;
+lv_timer_t *timer;
+void update(lv_timer_t *) {
+    // 读取后台状态快照，更新已有控件；不阻塞、不读大文件。
+}
+}
+
+lv_obj_t *example_app_create() {
+    auto *font = lyrics_ui_body_font();
+    if (!font) font = LV_FONT_DEFAULT;
+    root = app_theme::screen(font);
+    app_theme::text(root, "Example", 32, 24, 600, font);
+    timer = lv_timer_create(update, 200, nullptr);
+    lv_timer_pause(timer);
+    return root;
+}
+void example_app_enter() { lv_timer_resume(timer); update(nullptr); }
+void example_app_leave() { lv_timer_pause(timer); }
+```
+
+注册项：
+
+```cpp
+{"example", "示例", "Example", "新", "E", "新应用", "New application",
+    example_app_create, example_app_enter, example_app_leave},
+```
+
+现有 SD 字体未必包含新标题中的汉字；确认字库覆盖后再使用。应用需要 SD 读写时，使用 `storage_acquire()`／`storage_release()`，覆盖打开文件到关闭文件的整个区间。USB 模式下获取租约会失败，应显示不可用，禁止绕过租约直接读卡。字体及辉光管素材继续沿用启动加载到 PSRAM 的方式，本轮未更改资源格式。
+
+时钟设置通过装配层更新时钟配置：未打开时钟时只保存待用风格；已经创建时才更新界面。保存失败会恢复已确认风格，避免按需创建后丢失设置。

@@ -1,5 +1,6 @@
 #include "music_player.h"
 #include "music_audio.h"
+#include "music_spectrum.h"
 #include "storage.h"
 #include "usb_msc.h"
 #include "esp_audio_simple_dec.h"
@@ -24,8 +25,7 @@
 #include <vector>
 
 namespace {
-constexpr size_t fft_size = 1024;
-constexpr float pi = 3.14159265358979323846f;
+MusicSpectrum analyzer;
 struct Command { MusicCommand kind; int value; };
 struct Word { std::string text; uint32_t start, end; };
 struct Line { uint32_t time; std::string text, translation; std::vector<Word> words; };
@@ -46,6 +46,7 @@ public:
 };
 std::mutex state_lock;
 MusicSnapshot state;
+uint32_t spectrum_analyses, spectrum_analysis_us, spectrum_analysis_max_us;
 QueueHandle_t queue;
 TaskHandle_t worker_task;
 FILE *file;
@@ -53,14 +54,13 @@ bool lease, wav, paused, output_open, eof;
 esp_audio_simple_dec_handle_t decoder;
 std::vector<Line> lyrics;
 AudioBuffer input, pcm, stereo, mono_buffer, fft_buffer;
-size_t input_size, input_offset, fft_fill;
+size_t input_size, input_offset;
 uint32_t sample_rate = 44100, data_start, data_bytes;
 uint16_t channels = 2;
 uint64_t frames;
 int selected = -1;
 std::string filename;
-int64_t seek_ms = -1, fft_at;
-float *fft_real, *fft_imag;
+int64_t seek_ms = -1;
 
 uint32_t u32(const uint8_t *p) { return p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
 uint32_t be32(const uint8_t *p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
@@ -73,7 +73,7 @@ void stop() {
     if (decoder) esp_audio_simple_dec_close(decoder);
     decoder = nullptr;
     if (lease) storage_release();
-    lease = false; paused = false; seek_ms = -1; fft_fill = 0;
+    lease = false; paused = false; seek_ms = -1; analyzer.reset(sample_rate);
     std::lock_guard<std::mutex> guard(state_lock);
     state.playing = false; state.spectrum.fill(0);
 }
@@ -281,40 +281,14 @@ bool start(int index) {
     message(""); return true;
 }
 void spectrum(const int16_t *samples, size_t count) {
-    if (esp_timer_get_time() < fft_at) return;
-    for (size_t i = 0; i < count; ++i) {
-        fft_real[fft_fill] = samples[i] / 32768.0f * (.5f - .5f * cosf(2 * pi * fft_fill / (fft_size - 1)));
-        fft_imag[fft_fill++] = 0;
-        if (fft_fill != fft_size) continue;
-        for (size_t a = 1, b = 0; a < fft_size; ++a) {
-            size_t bit = fft_size >> 1;
-            for (; b & bit; bit >>= 1) b ^= bit;
-            b ^= bit;
-            if (a < b) { std::swap(fft_real[a], fft_real[b]); std::swap(fft_imag[a], fft_imag[b]); }
-        }
-        for (size_t len = 2; len <= fft_size; len <<= 1) {
-            float wr = cosf(-2 * pi / len), wi = sinf(-2 * pi / len);
-            for (size_t a = 0; a < fft_size; a += len) {
-                float ur = 1, ui = 0;
-                for (size_t b = 0; b < len / 2; ++b) {
-                    size_t x = a + b, y = x + len / 2;
-                    float vr = fft_real[y] * ur - fft_imag[y] * ui, vi = fft_real[y] * ui + fft_imag[y] * ur;
-                    fft_real[y] = fft_real[x] - vr; fft_imag[y] = fft_imag[x] - vi;
-                    fft_real[x] += vr; fft_imag[x] += vi;
-                    float tmp = ur * wr - ui * wi; ui = ur * wi + ui * wr; ur = tmp;
-                }
-            }
-        }
-        std::array<uint8_t, 32> bars{};
-        for (size_t band = 0; band < 32; ++band) {
-            unsigned lo = std::max(1, int(60 * powf(250.0f, float(band) / 32) * fft_size / sample_rate));
-            unsigned hi = std::max(lo + 1, unsigned(60 * powf(250.0f, float(band + 1) / 32) * fft_size / sample_rate));
-            float peak = 0;
-            for (unsigned k = lo; k < std::min<unsigned>(hi, fft_size / 2); ++k) peak = std::max(peak, hypotf(fft_real[k], fft_imag[k]) * 4 / fft_size);
-            bars[band] = std::clamp(int((20 * log10f(std::max(peak, .000001f)) + 65) / 65 * 100), 0, 100);
-        }
-        { std::lock_guard<std::mutex> guard(state_lock); state.spectrum = bars; }
-        fft_fill = 0; fft_at = esp_timer_get_time() + 40000; break;
+    std::array<uint8_t, 32> bars{};
+    const int64_t started = esp_timer_get_time();
+    if (analyzer.push(samples, count, bars)) {
+        uint32_t elapsed = uint32_t(esp_timer_get_time() - started);
+        std::lock_guard<std::mutex> guard(state_lock);
+        state.spectrum = bars;
+        ++spectrum_analyses; spectrum_analysis_us = elapsed;
+        spectrum_analysis_max_us = std::max(spectrum_analysis_max_us, elapsed);
     }
 }
 bool output_pcm(uint8_t *data, size_t bytes) {
@@ -329,6 +303,7 @@ bool output_pcm(uint8_t *data, size_t bytes) {
     if (!output_open) {
         if (music_audio_open(sample_rate) != ESP_OK) { message("音频输出不可用，请检查 ES8389 / 扬声器"); return false; }
         output_open = true;
+        analyzer.reset(sample_rate);
     }
     if (!stereo.resize((frame_count - skip) * 4) || !mono_buffer.resize((frame_count - skip) * 2)) {
         message("音频 PSRAM 缓冲不足"); return false;
@@ -341,8 +316,16 @@ bool output_pcm(uint8_t *data, size_t bytes) {
         int16_t l = src[i * channels], r = channels == 2 ? src[i * channels + 1] : l;
         dst[i * 2] = l; dst[i * 2 + 1] = r; mono[i] = (int(l) + r) / 2;
     }
-    spectrum(mono, frame_count - skip);
-    if (music_audio_write(stereo.data(), (frame_count - skip) * 4) != ESP_OK) { message("音频输出失败，请重新播放"); return false; }
+    // 小块交给 I2S，使低采样率 WAV 也能持续发布频谱，而非整块突发后长时间停顿。
+    const size_t chunk_frames = sample_rate / 50;
+    for (size_t offset = 0; offset < frame_count - skip; offset += chunk_frames) {
+        size_t count = std::min(chunk_frames, frame_count - skip - offset);
+        if (music_audio_write(stereo.data() + offset * 4, count * 4) != ESP_OK) {
+            message("音频输出失败，请重新播放"); return false;
+        }
+        // 先给 I2S 补充音频，再利用已排队音频的播放时间进行分析。
+        spectrum(mono + offset, count);
+    }
     frames += frame_count; update_lyrics(frames * 1000 / sample_rate);
     return true;
 }
@@ -395,7 +378,7 @@ void seek(int fraction) {
     bool was_paused = paused;
     int64_t target = uint64_t(duration) * std::clamp(fraction, 0, 999) / 1000;
     if (wav) {
-        music_audio_close(); output_open = false; fft_fill = 0;
+        music_audio_close(); output_open = false; analyzer.reset(sample_rate);
         frames = uint64_t(target) * sample_rate / 1000;
         if (fseek(file, data_start + frames * channels * 2, SEEK_SET)) { stop(); message("定位失败"); return; }
         update_lyrics(frames * 1000 / sample_rate);
@@ -413,7 +396,10 @@ void command(const Command &c) {
         if (!file) { int n; { std::lock_guard<std::mutex> guard(state_lock); n = state.songs.size(); } if (n) start(selected < 0 ? 0 : selected); }
         else {
             paused = !paused; music_audio_mute(paused); update_lyrics(frames * 1000 / sample_rate);
-            if (paused) { std::lock_guard<std::mutex> guard(state_lock); state.spectrum.fill(0); }
+            if (paused) {
+                analyzer.reset(sample_rate);
+                std::lock_guard<std::mutex> guard(state_lock); state.spectrum.fill(0);
+            }
         }
     } else if (c.kind == MusicCommand::Next || c.kind == MusicCommand::Previous) {
         int n; { std::lock_guard<std::mutex> guard(state_lock); n = state.songs.size(); }
@@ -472,11 +458,12 @@ esp_err_t music_player_start() {
     }
     ESP_LOGI("music_player", "音频帧解码器与文件解析器注册完成，MP3 已就绪");
     if (!input.resize(4096) || !pcm.resize(16384) || !stereo.resize(32768) ||
-        !mono_buffer.resize(8192) || !fft_buffer.resize(fft_size * sizeof(float) * 2)) {
+        !mono_buffer.resize(8192) || !fft_buffer.resize(MusicSpectrum::workspace_bytes)) {
         input.clear(); pcm.clear(); stereo.clear(); mono_buffer.clear(); fft_buffer.clear();
         return ESP_ERR_NO_MEM;
     }
-    fft_real = reinterpret_cast<float *>(fft_buffer.data()); fft_imag = fft_real + fft_size;
+    analyzer.init(fft_buffer.data());
+    analyzer.reset(sample_rate);
     queue = xQueueCreate(8, sizeof(Command));
     if (!queue) return ESP_ERR_NO_MEM;
     // 本工程启用 PSRAM XIP；音乐任务不运行 cache-off ISR，栈也放到 PSRAM。
@@ -499,4 +486,15 @@ bool music_player_snapshot(MusicSnapshot &snapshot) {
 }
 uint32_t music_player_stack_free() {
     return worker_task ? uxTaskGetStackHighWaterMark(worker_task) : 0;
+}
+
+bool music_player_spectrum(MusicSpectrumSnapshot &snapshot) {
+    std::lock_guard<std::mutex> guard(state_lock);
+    snapshot.playing = state.playing;
+    snapshot.track_revision = state.track_revision;
+    snapshot.bands = state.spectrum;
+    snapshot.analyses = spectrum_analyses;
+    snapshot.analysis_us = spectrum_analysis_us;
+    snapshot.analysis_max_us = spectrum_analysis_max_us;
+    return true;
 }

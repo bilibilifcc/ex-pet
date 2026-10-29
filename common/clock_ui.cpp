@@ -1,10 +1,12 @@
+#include "app_theme.h"
 #include "clock_ui.h"
 #include "lyrics_ui.h"
 #include <cstdio>
 #include <ctime>
 
 namespace {
-constexpr uint32_t bg = 0x101A21, fg = 0xD9E7E2, accent = 0x82E4B0, muted = 0x8FAAA2;
+lv_timer_t *refresh_timer;
+constexpr auto bg = app_theme::background, fg = app_theme::foreground, accent = app_theme::accent, muted = app_theme::muted;
 lv_obj_t *root, *content, *date_label, *seconds_label, *time_label;
 lv_obj_t *segments[4][7];
 lv_obj_t *nixie_tubes[8], *nixie_notice;
@@ -251,12 +253,15 @@ void clock_ui_create(const ClockUiConfig &config) {
     lv_obj_remove_flag(content, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(content, LV_OBJ_FLAG_SCROLLABLE);
     clock_ui_set_style(config.initial);
-    lv_timer_create(update, 40, nullptr);
+    refresh_timer = lv_timer_create(update, 40, nullptr);
+    lv_timer_pause(refresh_timer);
 }
 
-void clock_ui_open() {
+void clock_ui_enter() {
     worldline_phase = WorldlinePhase::Clock;
-    lv_screen_load(root);
+    lv_timer_resume(refresh_timer);
     last_second = -1;
     update(nullptr);
 }
+
+void clock_ui_leave() { if (refresh_timer) lv_timer_pause(refresh_timer); }

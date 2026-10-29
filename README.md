@@ -60,6 +60,7 @@ scripts\run-gui.cmd
 | `sdcard/`、`tests/` | 内存卡资源与测试 |
 | `docs/` | 使用、设计与验证文档 |
 
+- [应用开发](docs/APP_DEVELOPMENT.md)：应用注册、生命周期、共用主题与新增示例。
 - [Wi-Fi 与 WebSocket](docs/NETWORK.md)：配网、连接地址、链路和故障排查。
 - [电量显示](docs/BATTERY.md)：AXP2101 采样、首页状态和板级连线。
 - [时钟应用](docs/CLOCK.md)：风格切换、自动校时、持久化与扩展架构。
