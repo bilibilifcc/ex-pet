@@ -9,6 +9,7 @@
 #include "battery.h"
 #include "clock_service.h"
 #include "clock_assets.h"
+#include "music_player.h"
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -69,13 +70,21 @@ extern "C" void app_main(void) {
         ready ? regular : nullptr, ready ? regular_size : 0};
     clock.nixie = nixie_assets;
     clock.random_value = esp_random;
-    app_ui_create(lv_screen_active(), ready, {network_request_scan, network_request_connect}, clock);
+    app_ui_create(lv_screen_active(), ready, {network_request_scan, network_request_connect}, clock,
+        {music_player_request, music_player_snapshot});
     lvgl_port_unlock();
-    ESP_LOGI("lyrics", "应用首页启动完成；空闲 PSRAM=%u 字节", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    ESP_LOGI("lyrics", "应用首页启动完成；PSRAM=%u，内部空闲=%u，内部最大块=%u 字节",
+        unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
+        unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+        unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
     esp_err_t battery = battery_start();
     if (battery != ESP_OK) ESP_LOGW("lyrics", "电量任务未启动：%s", esp_err_to_name(battery));
     esp_err_t msc = usb_msc_start();
     if (msc != ESP_OK) ESP_LOGE("lyrics", "USB 内存卡共享启动失败：%s", esp_err_to_name(msc));
+    // 首次缺字体或非 FAT 卡仍保留 USB 恢复入口；正常启动保留本地音乐读取。
+    if (!ready) storage_export_usb();
+    esp_err_t music = music_player_start();
+    if (music != ESP_OK) ESP_LOGE("lyrics", "音乐任务启动失败：%s", esp_err_to_name(music));
     ESP_ERROR_CHECK(transport_start(ready));
     esp_err_t clock_result = clock_service_start(network_ready);
     if (clock_result != ESP_OK) ESP_LOGW("lyrics", "时钟服务未启动：%s", esp_err_to_name(clock_result));

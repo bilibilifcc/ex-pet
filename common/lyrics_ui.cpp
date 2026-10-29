@@ -16,6 +16,7 @@ static lv_obj_t *lyrics_root;
 static lv_obj_t *lyric_labels[5], *progress;
 static lv_obj_t *current_viewport, *highlight_clip, *highlight_label;
 static const lv_font_t *font_small, *font_body, *font_title, *font_lyric;
+const lv_font_t *lyrics_ui_lyric_font() { return font_lyric; }
 
 struct LyricWord { std::string text; double start_ms, end_ms; };
 struct LyricLine { std::string text; double start_ms; std::vector<LyricWord> words; std::string translation; };

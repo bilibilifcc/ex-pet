@@ -1,0 +1,502 @@
+#include "music_player.h"
+#include "music_audio.h"
+#include "storage.h"
+#include "usb_msc.h"
+#include "esp_audio_simple_dec.h"
+#include "esp_audio_simple_dec_default.h"
+#include "esp_audio_dec_default.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#include "freertos/idf_additions.h"
+#include <cJSON.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <cctype>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <mutex>
+#include <vector>
+
+namespace {
+constexpr size_t fft_size = 1024;
+constexpr float pi = 3.14159265358979323846f;
+struct Command { MusicCommand kind; int value; };
+struct Word { std::string text; uint32_t start, end; };
+struct Line { uint32_t time; std::string text, translation; std::vector<Word> words; };
+// PCM 仅由 I2S 驱动复制进 DMA，不要求占用内部 RAM；启动时显式分配到 PSRAM。
+class AudioBuffer {
+    uint8_t *memory = nullptr;
+    size_t capacity = 0;
+public:
+    uint8_t *data() { return memory; }
+    size_t size() const { return capacity; }
+    bool resize(size_t bytes) {
+        if (bytes <= capacity) return true;
+        void *next = heap_caps_realloc(memory, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!next) return false;
+        memory = static_cast<uint8_t *>(next); capacity = bytes; return true;
+    }
+    void clear() { heap_caps_free(memory); memory = nullptr; capacity = 0; }
+};
+std::mutex state_lock;
+MusicSnapshot state;
+QueueHandle_t queue;
+TaskHandle_t worker_task;
+FILE *file;
+bool lease, wav, paused, output_open, eof;
+esp_audio_simple_dec_handle_t decoder;
+std::vector<Line> lyrics;
+AudioBuffer input, pcm, stereo, mono_buffer, fft_buffer;
+size_t input_size, input_offset, fft_fill;
+uint32_t sample_rate = 44100, data_start, data_bytes;
+uint16_t channels = 2;
+uint64_t frames;
+int selected = -1;
+std::string filename;
+int64_t seek_ms = -1, fft_at;
+float *fft_real, *fft_imag;
+
+uint32_t u32(const uint8_t *p) { return p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
+uint32_t be32(const uint8_t *p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
+uint16_t u16(const uint8_t *p) { return p[0] | uint16_t(p[1]) << 8; }
+void message(const char *text) { std::lock_guard<std::mutex> guard(state_lock); state.message = text; }
+void stop() {
+    music_audio_close(); output_open = false;
+    if (file) fclose(file);
+    file = nullptr;
+    if (decoder) esp_audio_simple_dec_close(decoder);
+    decoder = nullptr;
+    if (lease) storage_release();
+    lease = false; paused = false; seek_ms = -1; fft_fill = 0;
+    std::lock_guard<std::mutex> guard(state_lock);
+    state.playing = false; state.spectrum.fill(0);
+}
+void scan() {
+    std::vector<std::string> songs;
+    bool available = storage_acquire();
+    if (available) {
+        mkdir("/sdcard/musics", 0775);
+        DIR *dir = opendir("/sdcard/musics");
+        if (dir) {
+            while (auto *entry = readdir(dir)) {
+                std::string name(entry->d_name);
+                auto dot = name.find_last_of('.');
+                if (dot == std::string::npos || name[0] == '.' || name.size() > 200) continue;
+                std::string ext = name.substr(dot);
+                std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
+                if (ext != ".mp3" && ext != ".wav") continue;
+                struct stat info;
+                if (stat(("/sdcard/musics/" + name).c_str(), &info) || !S_ISREG(info.st_mode)) continue;
+                songs.push_back(name);
+                if (songs.size() == 256) break;
+            }
+            closedir(dir);
+        }
+        storage_release();
+    }
+    std::sort(songs.begin(), songs.end());
+    auto current = std::find(songs.begin(), songs.end(), filename);
+    selected = current == songs.end() ? -1 : int(current - songs.begin());
+    std::lock_guard<std::mutex> guard(state_lock);
+    state.songs = std::move(songs); state.storage_ready = available;
+    state.selected = selected; ++state.revision;
+    if (!available) state.message = "SD 卡不可用或正在 USB 文件模式";
+    else if (state.songs.empty()) state.message = "暂无音乐，请通过上位机导入 MP3 / WAV";
+    else if (!file) state.message = "请选择歌曲播放";
+}
+uint32_t number(const cJSON *obj, const char *key, uint32_t fallback = 0) {
+    auto *v = cJSON_GetObjectItemCaseSensitive(obj, key);
+    return cJSON_IsNumber(v) && std::isfinite(v->valuedouble) && v->valuedouble >= 0 && v->valuedouble <= 86400000 ? uint32_t(v->valuedouble) : fallback;
+}
+std::string text(const cJSON *obj, const char *key) {
+    auto *v = cJSON_GetObjectItemCaseSensitive(obj, key);
+    return cJSON_IsString(v) ? std::string(v->valuestring, strnlen(v->valuestring, 4096)) : "";
+}
+void load_lyrics() {
+    lyrics.clear();
+    const std::string base = "/sdcard/musics/" + filename.substr(0, filename.find_last_of('.'));
+    FILE *source = fopen((base + ".json").c_str(), "rb");
+    bool json = source;
+    if (!source) source = fopen((base + ".lrc").c_str(), "rb");
+    if (!source) return;
+    fseek(source, 0, SEEK_END); long size = ftell(source); rewind(source);
+    if (size <= 0 || size > 512 * 1024) { fclose(source); return; }
+    std::string data(size, '\0');
+    bool read = fread(data.data(), 1, size, source) == size;
+    fclose(source); if (!read) return;
+    if (data.compare(0, 3, "\xEF\xBB\xBF") == 0) data.erase(0, 3);
+    if (json) {
+        auto *root = cJSON_ParseWithLength(data.c_str(), data.size() + 1);
+        auto *items = cJSON_GetObjectItemCaseSensitive(root, "lines");
+        if (!items) items = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "lyrics"), "lines");
+        if (cJSON_IsArray(root)) items = root;
+        const cJSON *item;
+        size_t word_count = 0;
+        cJSON_ArrayForEach(item, items) {
+            if (lyrics.size() >= 2000) break;
+            Line line{number(item, "time_ms"), text(item, "text"), text(item, "translation"), {}};
+            const cJSON *word;
+            cJSON_ArrayForEach(word, cJSON_GetObjectItemCaseSensitive(item, "words")) {
+                if (++word_count > 20000) break;
+                uint32_t start = number(word, "start", line.time);
+                uint32_t end = number(word, "end", start);
+                line.words.push_back({text(word, "text"), start, std::max(start, end)});
+            }
+            lyrics.push_back(std::move(line));
+        }
+        cJSON_Delete(root);
+    } else {
+        int offset = 0;
+        auto offset_at = data.find("[offset:");
+        if (offset_at != std::string::npos) offset = std::clamp(atoi(data.c_str() + offset_at + 8), -600000, 600000);
+        size_t pos = 0;
+        while (pos < data.size() && lyrics.size() < 2000) {
+            size_t end = data.find('\n', pos); if (end == std::string::npos) end = data.size();
+            std::string row = data.substr(pos, end - pos); pos = end + 1;
+            if (!row.empty() && row.back() == '\r') row.pop_back();
+            std::vector<uint32_t> times; size_t cursor = 0;
+            while (cursor < row.size() && row[cursor] == '[') {
+                size_t close = row.find(']', cursor); if (close == std::string::npos) break;
+                int minute; float second;
+                if (sscanf(row.c_str() + cursor, "[%d:%f", &minute, &second) == 2 && minute >= 0 && minute <= 1440 && std::isfinite(second) && second >= 0 && second < 60)
+                    times.push_back(std::clamp<int64_t>(int64_t(minute) * 60000 + lroundf(second * 1000) + offset, 0, 86400000));
+                cursor = close + 1;
+            }
+            for (auto time : times) if (lyrics.size() < 2000) lyrics.push_back({time, row.substr(cursor, 4096), "", {}});
+        }
+    }
+    std::stable_sort(lyrics.begin(), lyrics.end(), [](const Line &a, const Line &b) { return a.time < b.time; });
+}
+void update_lyrics(uint32_t position) {
+    int index = int(std::upper_bound(lyrics.begin(), lyrics.end(), position,
+        [](uint32_t t, const Line &line) { return t < line.time; }) - lyrics.begin()) - 1;
+    std::lock_guard<std::mutex> guard(state_lock);
+    state.position_ms = position; state.playing = file && !paused && seek_ms < 0;
+    state.translation.clear(); state.word_progress = -1;
+    state.lyrics.fill("");
+    if (lyrics.empty()) { state.lyrics[2] = "暂无歌词"; return; }
+    if (index < 0) { state.lyrics[2] = "♪"; state.lyrics[3] = lyrics.front().text; return; }
+    for (int i = 0; i < 5; ++i) if (index + i - 2 >= 0 && index + i - 2 < int(lyrics.size())) state.lyrics[i] = lyrics[index + i - 2].text;
+    const auto &line = lyrics[index]; state.translation = line.translation;
+    if (!line.words.empty()) {
+        // 已有逐字时间轴按实际文字宽度比例显色；普通 LRC 保持整行高亮。
+        float done = 0; size_t total = 0;
+        for (const auto &word : line.words) {
+            size_t count = 0;
+            for (unsigned char c : word.text) if ((c & 0xC0) != 0x80) ++count;
+            total += count;
+            if (position >= word.end) done += count;
+            else if (position > word.start && word.end > word.start) done += count * float(position - word.start) / (word.end - word.start);
+        }
+        if (total) state.word_progress = std::clamp(done / total, 0.0f, 1.0f);
+    }
+}
+bool open_wav() {
+    uint8_t header[12];
+    if (fread(header, 1, 12, file) != 12 || memcmp(header, "RIFF", 4) || memcmp(header + 8, "WAVE", 4)) return false;
+    bool fmt = false;
+    for (unsigned chunks = 0; chunks < 128; ++chunks) {
+        uint8_t h[8]; if (fread(h, 1, 8, file) != 8) break;
+        uint32_t size = u32(h + 4); long start = ftell(file);
+        if (start < 0 || size > 512 * 1024 * 1024 || int64_t(start) + size > int64_t(data_bytes)) break;
+        if (!memcmp(h, "fmt ", 4) && size >= 16) {
+            uint8_t f[16]; if (fread(f, 1, 16, file) != 16) return false;
+            channels = u16(f + 2); sample_rate = u32(f + 4);
+            if (u16(f) != 1 || u16(f + 14) != 16 || channels < 1 || channels > 2 || sample_rate < 8000 || sample_rate > 48000) return false;
+            fmt = true;
+        } else if (!memcmp(h, "data", 4) && fmt) {
+            data_start = start; data_bytes = size - size % (channels * 2);
+            std::lock_guard<std::mutex> guard(state_lock);
+            state.duration_ms = uint64_t(data_bytes) * 1000 / (sample_rate * channels * 2);
+            state.duration_estimated = false;
+            return data_bytes > 0;
+        }
+        if (fseek(file, start + size + (size & 1), SEEK_SET)) break;
+    }
+    return false;
+}
+void mp3_duration() {
+    // 首帧的 Xing/Info/VBRI 优先；没有帧数时明确标记 CBR 估算。
+    std::vector<uint8_t> probe(8192); uint32_t skip = 0;
+    uint8_t id3[10];
+    if (fread(id3, 1, 10, file) == 10 && !memcmp(id3, "ID3", 3)) {
+        skip = 10 + ((id3[6] & 127) << 21 | (id3[7] & 127) << 14 | (id3[8] & 127) << 7 | (id3[9] & 127));
+        if (id3[5] & 0x10) skip += 10;
+    }
+    fseek(file, std::min(skip, data_bytes), SEEK_SET);
+    size_t count = fread(probe.data(), 1, probe.size(), file);
+    for (size_t i = 0; i + 64 < count; ++i) {
+        const uint8_t *p = probe.data() + i;
+        if (p[0] != 255 || (p[1] & 0xE0) != 0xE0 || ((p[1] >> 1) & 3) != 1) continue;
+        unsigned version = (p[1] >> 3) & 3, rate = (p[2] >> 2) & 3, bitrate = p[2] >> 4;
+        if (version == 1 || rate == 3 || !bitrate || bitrate == 15) continue;
+        const int rates[] = {44100, 48000, 32000};
+        const int br1[] = {0,32,40,48,56,64,80,96,112,128,160,192,224,256,320};
+        const int br2[] = {0,8,16,24,32,40,48,56,64,80,96,112,128,144,160};
+        unsigned hz = rates[rate] / (version == 3 ? 1 : version == 2 ? 2 : 4);
+        unsigned side = version == 3 ? ((p[3] >> 6) == 3 ? 17 : 32) : ((p[3] >> 6) == 3 ? 9 : 17);
+        unsigned x = 4 + (p[1] & 1 ? 0 : 2) + side;
+        uint32_t frame_count = 0;
+        if ((!memcmp(p + x, "Xing", 4) || !memcmp(p + x, "Info", 4)) && (be32(p + x + 4) & 1)) frame_count = be32(p + x + 8);
+        else if (!memcmp(p + 36, "VBRI", 4)) frame_count = be32(p + 50);
+        uint32_t duration = frame_count ? uint64_t(frame_count) * (version == 3 ? 1152 : 576) * 1000 / hz :
+            uint64_t(data_bytes - skip - i) * 8 / (version == 3 ? br1[bitrate] : br2[bitrate]);
+        std::lock_guard<std::mutex> guard(state_lock);
+        state.duration_ms = duration; state.duration_estimated = !frame_count;
+        break;
+    }
+    rewind(file);
+}
+bool start(int index) {
+    std::string next;
+    { std::lock_guard<std::mutex> guard(state_lock); if (index < 0 || index >= int(state.songs.size())) return false; next = state.songs[index]; }
+    stop(); filename = next; selected = index; frames = 0; input_size = input_offset = 0; eof = false;
+    { std::lock_guard<std::mutex> guard(state_lock);
+      state.title = filename.substr(0, filename.find_last_of('.')); state.selected = index;
+      state.position_ms = state.duration_ms = 0; state.duration_estimated = false; state.lyrics.fill("");
+      state.message = "正在加载…"; ++state.track_revision; }
+    lease = storage_acquire();
+    if (!lease) { message("SD 卡不可用或正在 USB 文件模式"); return false; }
+    file = fopen(("/sdcard/musics/" + filename).c_str(), "rb");
+    if (!file) { stop(); message("无法打开歌曲，请刷新列表"); return false; }
+    setvbuf(file, nullptr, _IOFBF, 16384);
+    fseek(file, 0, SEEK_END); long size = ftell(file); rewind(file);
+    if (size <= 0 || size > 512 * 1024 * 1024) { stop(); message("音乐文件为空或超过 512 MiB"); return false; }
+    data_bytes = size; data_start = 0;
+    wav = !strcasecmp(filename.c_str() + filename.find_last_of('.'), ".wav");
+    if (wav) {
+        if (!open_wav()) { stop(); message("WAV 请使用 16 位 PCM、单/双声道、8–48 kHz"); return false; }
+    } else {
+        mp3_duration();
+        esp_audio_simple_dec_cfg_t cfg = {}; cfg.dec_type = ESP_AUDIO_SIMPLE_DEC_TYPE_MP3;
+        if (esp_audio_simple_dec_open(&cfg, &decoder) != ESP_AUDIO_ERR_OK) { stop(); message("MP3 解码器启动失败"); return false; }
+    }
+    load_lyrics(); update_lyrics(0);
+    message(""); return true;
+}
+void spectrum(const int16_t *samples, size_t count) {
+    if (esp_timer_get_time() < fft_at) return;
+    for (size_t i = 0; i < count; ++i) {
+        fft_real[fft_fill] = samples[i] / 32768.0f * (.5f - .5f * cosf(2 * pi * fft_fill / (fft_size - 1)));
+        fft_imag[fft_fill++] = 0;
+        if (fft_fill != fft_size) continue;
+        for (size_t a = 1, b = 0; a < fft_size; ++a) {
+            size_t bit = fft_size >> 1;
+            for (; b & bit; bit >>= 1) b ^= bit;
+            b ^= bit;
+            if (a < b) { std::swap(fft_real[a], fft_real[b]); std::swap(fft_imag[a], fft_imag[b]); }
+        }
+        for (size_t len = 2; len <= fft_size; len <<= 1) {
+            float wr = cosf(-2 * pi / len), wi = sinf(-2 * pi / len);
+            for (size_t a = 0; a < fft_size; a += len) {
+                float ur = 1, ui = 0;
+                for (size_t b = 0; b < len / 2; ++b) {
+                    size_t x = a + b, y = x + len / 2;
+                    float vr = fft_real[y] * ur - fft_imag[y] * ui, vi = fft_real[y] * ui + fft_imag[y] * ur;
+                    fft_real[y] = fft_real[x] - vr; fft_imag[y] = fft_imag[x] - vi;
+                    fft_real[x] += vr; fft_imag[x] += vi;
+                    float tmp = ur * wr - ui * wi; ui = ur * wi + ui * wr; ur = tmp;
+                }
+            }
+        }
+        std::array<uint8_t, 32> bars{};
+        for (size_t band = 0; band < 32; ++band) {
+            unsigned lo = std::max(1, int(60 * powf(250.0f, float(band) / 32) * fft_size / sample_rate));
+            unsigned hi = std::max(lo + 1, unsigned(60 * powf(250.0f, float(band + 1) / 32) * fft_size / sample_rate));
+            float peak = 0;
+            for (unsigned k = lo; k < std::min<unsigned>(hi, fft_size / 2); ++k) peak = std::max(peak, hypotf(fft_real[k], fft_imag[k]) * 4 / fft_size);
+            bars[band] = std::clamp(int((20 * log10f(std::max(peak, .000001f)) + 65) / 65 * 100), 0, 100);
+        }
+        { std::lock_guard<std::mutex> guard(state_lock); state.spectrum = bars; }
+        fft_fill = 0; fft_at = esp_timer_get_time() + 40000; break;
+    }
+}
+bool output_pcm(uint8_t *data, size_t bytes) {
+    const size_t frame_count = bytes / (channels * 2);
+    uint32_t position = frames * 1000 / sample_rate;
+    if (seek_ms >= 0 && position + frame_count * 1000 / sample_rate < uint64_t(seek_ms)) { frames += frame_count; return true; }
+    size_t skip = 0;
+    if (seek_ms >= 0) {
+        skip = std::min<size_t>(frame_count, uint64_t(std::max<int64_t>(0, seek_ms - position)) * sample_rate / 1000);
+        seek_ms = -1; message("");
+    }
+    if (!output_open) {
+        if (music_audio_open(sample_rate) != ESP_OK) { message("音频输出不可用，请检查 ES8389 / 扬声器"); return false; }
+        output_open = true;
+    }
+    if (!stereo.resize((frame_count - skip) * 4) || !mono_buffer.resize((frame_count - skip) * 2)) {
+        message("音频 PSRAM 缓冲不足"); return false;
+    }
+    auto *src = reinterpret_cast<const int16_t *>(data) + skip * channels;
+    auto *dst = reinterpret_cast<int16_t *>(stereo.data());
+    // 立体声原样输出；FFT 使用左右声道均值，不影响播放音质。
+    auto *mono = reinterpret_cast<int16_t *>(mono_buffer.data());
+    for (size_t i = 0; i < frame_count - skip; ++i) {
+        int16_t l = src[i * channels], r = channels == 2 ? src[i * channels + 1] : l;
+        dst[i * 2] = l; dst[i * 2 + 1] = r; mono[i] = (int(l) + r) / 2;
+    }
+    spectrum(mono, frame_count - skip);
+    if (music_audio_write(stereo.data(), (frame_count - skip) * 4) != ESP_OK) { message("音频输出失败，请重新播放"); return false; }
+    frames += frame_count; update_lyrics(frames * 1000 / sample_rate);
+    return true;
+}
+// 返回1=继续，0=自然结束，-1=错误。每轮最多处理一帧，始终允许控制命令抢先。
+int pump() {
+    if (wav) {
+        long at = ftell(file);
+        if (at < 0) return -1;
+        uint64_t end = uint64_t(data_start) + data_bytes;
+        size_t wanted = at < int64_t(end) ? std::min<size_t>(4096, end - at) : 0;
+        if (!wanted) return 0;
+        size_t size = fread(pcm.data(), 1, wanted, file);
+        if (!size) return ferror(file) ? -1 : 0;
+        return output_pcm(pcm.data(), size) ? 1 : -1;
+    }
+    if (input_offset == input_size && !eof) {
+        input_size = fread(input.data(), 1, input.size(), file); input_offset = 0;
+        if (ferror(file)) { message("读取音乐失败"); return -1; }
+        eof = feof(file);
+    }
+    if (eof && input_offset == input_size) return 0;
+    esp_audio_simple_dec_raw_t raw = {};
+    raw.buffer = input.data() + input_offset; raw.len = input_size - input_offset; raw.eos = eof;
+    esp_audio_simple_dec_out_t out = {}; out.buffer = pcm.data(); out.len = pcm.size();
+    auto ret = esp_audio_simple_dec_process(decoder, &raw, &out);
+    if (ret == ESP_AUDIO_ERR_BUFF_NOT_ENOUGH) {
+        if (!out.needed_size || out.needed_size > 65536) { message("音频解码缓冲超限"); return -1; }
+        if (!pcm.resize(out.needed_size)) { message("音频 PSRAM 缓冲不足"); return -1; }
+        return 1;
+    }
+    if (ret != ESP_AUDIO_ERR_OK) { message("MP3 文件损坏或编码不受支持"); return -1; }
+    if (raw.consumed > raw.len) { message("MP3 解码偏移异常"); return -1; }
+    input_offset += raw.consumed;
+    if (out.decoded_size) {
+        esp_audio_simple_dec_info_t info = {};
+        if (esp_audio_simple_dec_get_info(decoder, &info) != ESP_AUDIO_ERR_OK || info.bits_per_sample != 16 || info.channel < 1 || info.channel > 2 || info.sample_rate < 8000 || info.sample_rate > 48000) {
+            message("MP3 请使用单/双声道、8–48 kHz"); return -1;
+        }
+        if (output_open && info.sample_rate != sample_rate) { music_audio_close(); output_open = false; }
+        channels = info.channel; sample_rate = info.sample_rate;
+        return output_pcm(pcm.data(), out.decoded_size) ? 1 : -1;
+    }
+    if (!raw.consumed) { if (eof) return 0; message("MP3 解码停滞"); return -1; }
+    return 1;
+}
+void seek(int fraction) {
+    uint32_t duration;
+    { std::lock_guard<std::mutex> guard(state_lock); duration = state.duration_ms; }
+    if (!file || !duration) return;
+    bool was_paused = paused;
+    int64_t target = uint64_t(duration) * std::clamp(fraction, 0, 999) / 1000;
+    if (wav) {
+        music_audio_close(); output_open = false; fft_fill = 0;
+        frames = uint64_t(target) * sample_rate / 1000;
+        if (fseek(file, data_start + frames * channels * 2, SEEK_SET)) { stop(); message("定位失败"); return; }
+        update_lyrics(frames * 1000 / sample_rate);
+    } else {
+        if (!start(selected)) return;
+        seek_ms = target;
+        message("正在定位…");
+    }
+    paused = was_paused;
+}
+void command(const Command &c) {
+    if (c.kind == MusicCommand::Scan) scan();
+    else if (c.kind == MusicCommand::Play) start(c.value);
+    else if (c.kind == MusicCommand::Toggle) {
+        if (!file) { int n; { std::lock_guard<std::mutex> guard(state_lock); n = state.songs.size(); } if (n) start(selected < 0 ? 0 : selected); }
+        else {
+            paused = !paused; music_audio_mute(paused); update_lyrics(frames * 1000 / sample_rate);
+            if (paused) { std::lock_guard<std::mutex> guard(state_lock); state.spectrum.fill(0); }
+        }
+    } else if (c.kind == MusicCommand::Next || c.kind == MusicCommand::Previous) {
+        int n; { std::lock_guard<std::mutex> guard(state_lock); n = state.songs.size(); }
+        if (n) start(selected < 0 ? 0 : (selected + (c.kind == MusicCommand::Next ? 1 : n - 1)) % n);
+    } else if (c.kind == MusicCommand::Seek) seek(c.value);
+    else if (c.kind == MusicCommand::Volume) {
+        int volume = std::clamp(c.value, 0, 100); music_audio_volume(volume);
+        std::lock_guard<std::mutex> guard(state_lock); state.volume = volume;
+    } else if (c.kind == MusicCommand::Usb) {
+        stop();
+        auto ret = storage_export_usb();
+        scan();
+        message(ret == ESP_OK ? "USB 文件模式：电脑安全弹出后，点击退出恢复本地播放" : "文件正在传输，请等待完成后重试 USB 文件模式");
+    } else if (c.kind == MusicCommand::UsbExit) {
+        auto ret = usb_msc_request_exit();
+        message(ret == ESP_OK ? "正在退出 USB 文件模式，重启恢复本地播放…" :
+            ret == ESP_ERR_NOT_FINISHED ? "请先在电脑安全弹出 SD 卡，再点击退出 USB 文件模式" : "当前未处于 USB 文件模式");
+    }
+}
+void worker(void *) {
+    scan();
+    while (true) {
+        Command c;
+        if (xQueueReceive(queue, &c, file && !paused ? 0 : pdMS_TO_TICKS(80)) == pdTRUE) command(c);
+        if (file && !paused) {
+            int result = pump();
+            if (result == 0) {
+                uint32_t actual = frames * 1000 / sample_rate;
+                stop();
+                { std::lock_guard<std::mutex> guard(state_lock); state.duration_ms = actual; state.duration_estimated = false; }
+                int n; { std::lock_guard<std::mutex> guard(state_lock); n = state.songs.size(); }
+                // 单曲自然结束后继续下一首；错误文件停下，不产生无限快速跳转。
+                if (n > 1) start((selected + 1) % n);
+                else message("播放结束");
+            } else if (result < 0) stop();
+            vTaskDelay(1);
+        }
+    }
+}
+} // namespace
+esp_err_t music_player_start() {
+    // Simple decoder 注册只包含容器解析器；MP3 帧解码器必须另行注册。
+    auto codec_ret = esp_audio_dec_register_default();
+    auto parser_ret = codec_ret == ESP_AUDIO_ERR_OK ? esp_audio_simple_dec_register_default() : codec_ret;
+    if (codec_ret != ESP_AUDIO_ERR_OK || parser_ret != ESP_AUDIO_ERR_OK) {
+        ESP_LOGE("music_player", "解码器注册失败：codec=%d，parser=%d", int(codec_ret), int(parser_ret));
+        esp_audio_simple_dec_unregister_default();
+        esp_audio_dec_unregister_default();
+        message("播放器初始化失败：无法注册音频解码器");
+        return ESP_FAIL;
+    }
+    if (esp_audio_dec_check_audio_type(ESP_AUDIO_TYPE_MP3) != ESP_AUDIO_ERR_OK) {
+        ESP_LOGE("music_player", "MP3 解码器未启用或注册失败");
+        message("播放器初始化失败：MP3 解码器不可用");
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    ESP_LOGI("music_player", "音频帧解码器与文件解析器注册完成，MP3 已就绪");
+    if (!input.resize(4096) || !pcm.resize(16384) || !stereo.resize(32768) ||
+        !mono_buffer.resize(8192) || !fft_buffer.resize(fft_size * sizeof(float) * 2)) {
+        input.clear(); pcm.clear(); stereo.clear(); mono_buffer.clear(); fft_buffer.clear();
+        return ESP_ERR_NO_MEM;
+    }
+    fft_real = reinterpret_cast<float *>(fft_buffer.data()); fft_imag = fft_real + fft_size;
+    queue = xQueueCreate(8, sizeof(Command));
+    if (!queue) return ESP_ERR_NO_MEM;
+    // 本工程启用 PSRAM XIP；音乐任务不运行 cache-off ISR，栈也放到 PSRAM。
+    // TCB 仍由 IDF 放在内部 RAM，避免32KiB任务栈挤占SDIO DMA空间。
+    if (xTaskCreateWithCaps(worker, "music_player", 32768, nullptr, 5, &worker_task,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        vQueueDelete(queue); queue = nullptr; return ESP_ERR_NO_MEM;
+    }
+    ESP_LOGI("music_player", "任务已启动，音频缓冲与任务栈使用 PSRAM；内部空闲=%u，最大块=%u",
+        unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+        unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+    return ESP_OK;
+}
+bool music_player_request(MusicCommand command, int value) {
+    Command c{command, value}; return queue && xQueueSend(queue, &c, 0) == pdTRUE;
+}
+bool music_player_snapshot(MusicSnapshot &snapshot) {
+    std::lock_guard<std::mutex> guard(state_lock);
+    snapshot = state; snapshot.usb_mode = storage_usb_ready(); return true;
+}
+uint32_t music_player_stack_free() {
+    return worker_task ? uxTaskGetStackHighWaterMark(worker_task) : 0;
+}

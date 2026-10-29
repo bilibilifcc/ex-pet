@@ -1,6 +1,7 @@
 #include "app_ui.h"
 #include "lyrics_ui.h"
 #include "wifi_settings.h"
+#include "music_ui.h"
 #include <cstdio>
 
 namespace {
@@ -12,6 +13,9 @@ lv_obj_t *selection_title, *selection_note, *connect_button, *password_area, *ke
 lv_obj_t *show_password;
 lv_obj_t *battery_fill, *battery_caption;
 lv_obj_t *clock_settings, *clock_choice_note;
+lv_obj_t *storage_note;
+lv_obj_t *usb_button;
+bool usb_requested;
 std::vector<lv_obj_t *> clock_choices;
 ClockUiConfig clock_config;
 ClockStyle confirmed_style, pending_style;
@@ -19,6 +23,7 @@ bool style_saving;
 const lv_font_t *small, *body, *title;
 bool localized, can_open_lyrics;
 AppWifiActions actions;
+MusicActions music_actions;
 AppWifiState wifi;
 AppWifiNetwork selected;
 uint32_t list_revision = UINT32_MAX;
@@ -85,7 +90,7 @@ void enable(lv_obj_t *obj, bool enabled) {
 void long_press_exit(lv_event_t *event) {
     auto *active = lv_screen_active();
     // 密码键盘保留长按退格等操作；首页也不响应退出手势。
-    if (active != lyrics && active != settings_screen && active != clock_settings && active != clock_ui_screen()) return;
+    if (active != lyrics && active != settings_screen && active != clock_settings && active != clock_ui_screen() && active != music_ui_screen()) return;
     auto *indev = static_cast<lv_indev_t *>(lv_event_get_user_data(event));
     if (lv_indev_get_press_moved(indev)) return;
     // 等待松手，避免这次长按在首页继续触发点击。
@@ -131,6 +136,41 @@ void open_lyrics(lv_event_t *) {
 }
 
 void open_clock(lv_event_t *) { clock_ui_open(); }
+void open_music(lv_event_t *) { music_ui_open(); }
+void storage_status(lv_timer_t *) {
+    if (!storage_note || !music_actions.snapshot || lv_screen_active() != settings_screen) return;
+    MusicSnapshot snapshot;
+    if (!music_actions.snapshot(snapshot)) return;
+    lv_label_set_text(lv_obj_get_child(usb_button, 0), snapshot.usb_mode ?
+        tr("退出 USB 文件模式", "Exit USB mode") : tr("USB 文件模式", "USB files"));
+    if (usb_requested && !snapshot.message.empty()) lv_label_set_text(storage_note, snapshot.message.c_str());
+    else lv_label_set_text(storage_note, snapshot.storage_ready ? "SD 卡：本地音乐模式" : "SD 卡不可用或正在 USB 文件模式");
+}
+void usb_mode(lv_event_t *) {
+    MusicSnapshot snapshot;
+    bool exiting = music_actions.snapshot && music_actions.snapshot(snapshot) && snapshot.usb_mode;
+    auto *dialog = lv_msgbox_create(nullptr);
+    lv_obj_set_user_data(dialog, reinterpret_cast<void *>(exiting ? 1 : 0));
+    lv_msgbox_add_title(dialog, exiting ? "退出 USB 文件模式" : "USB 文件模式");
+    lv_msgbox_add_text(dialog, exiting ?
+        "请先在电脑安全弹出 SD 卡，再点击退出。开发板将自动重启，重新加载资源并恢复本地音乐模式。" :
+        "将停止音乐播放并把 SD 卡交给电脑。复制完成后请安全弹出，再从这里退出 USB 文件模式。");
+    lv_obj_set_style_text_font(dialog, small, 0);
+    lv_obj_set_style_bg_color(dialog, lv_color_hex(panel), 0);
+    lv_obj_set_style_text_color(dialog, lv_color_hex(foreground), 0);
+    lv_obj_set_width(dialog, 760);
+    lv_msgbox_add_close_button(dialog);
+    auto *confirm = lv_msgbox_add_footer_button(dialog, exiting ? "退出并重启" : "进入 USB 文件模式");
+    lv_obj_add_event_cb(confirm, [](lv_event_t *e) {
+        auto *box = static_cast<lv_obj_t *>(lv_event_get_user_data(e));
+        bool exiting = lv_obj_get_user_data(box) != nullptr;
+        if (music_actions.request && music_actions.request(exiting ? MusicCommand::UsbExit : MusicCommand::Usb, 0)) {
+            usb_requested = true;
+            lv_label_set_text(storage_note, exiting ? "正在检查电脑弹出状态…" : "正在停止播放并交接 SD 卡…");
+            lv_msgbox_close(box);
+        }
+    }, LV_EVENT_CLICKED, dialog);
+}
 void open_clock_settings(lv_event_t *) { lv_screen_load(clock_settings); }
 void open_wifi_settings(lv_event_t *) { lv_screen_load(settings_screen); }
 
@@ -247,7 +287,9 @@ void connect_selected(lv_event_t *) {
 }
 } // namespace
 
-void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions callbacks, const ClockUiConfig &clock) {
+void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions callbacks, const ClockUiConfig &clock, MusicActions music) {
+    music_actions = music;
+    music_ui_create(music);
     lyrics = lyrics_screen;
     can_open_lyrics = lyrics_ready;
     actions = callbacks;
@@ -276,40 +318,51 @@ void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions ca
     battery_caption = text(home, tr("电量 --", "Battery --"), 1022, 35, 218, small, muted);
     lv_obj_set_style_text_align(battery_caption, LV_TEXT_ALIGN_RIGHT, 0);
     clock_ui_create(clock);
-    auto *settings_card = card(home, 40, 128, 384, 256);
+    auto *settings_card = card(home, 40, 128, 282, 256);
     lv_obj_add_flag(settings_card, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(settings_card, open_settings, LV_EVENT_CLICKED, nullptr);
     auto *settings_icon = card(settings_card, 28, 28, 72, 72);
     lv_obj_set_style_bg_color(settings_icon, lv_color_hex(0x29433F), 0);
     auto *icon = text(settings_icon, tr("设", "W"), 0, 0, 70, title, accent);
     lv_obj_set_style_text_align(icon, LV_TEXT_ALIGN_CENTER, 0); lv_obj_center(icon);
-    text(settings_card, tr("设置", "Settings"), 28, 124, 328, title);
-    text(settings_card, tr("Wi-Fi 配网 / 时钟风格", "Wi-Fi / Clock style"), 30, 188, 324, small, muted);
+    text(settings_card, tr("设置", "Settings"), 28, 124, 226, title);
+    text(settings_card, tr("Wi-Fi / 时钟 / USB", "Wi-Fi / Clock / USB"), 30, 188, 224, small, muted);
 
-    auto *lyrics_card = card(home, 448, 128, 384, 256);
+    auto *lyrics_card = card(home, 346, 128, 282, 256);
     lv_obj_add_flag(lyrics_card, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(lyrics_card, open_lyrics, LV_EVENT_CLICKED, nullptr);
     auto *lyrics_icon = card(lyrics_card, 28, 28, 72, 72);
     lv_obj_set_style_bg_color(lyrics_icon, lv_color_hex(0x29433F), 0);
     icon = text(lyrics_icon, tr("词", "L"), 0, 0, 70, title, accent);
     lv_obj_set_style_text_align(icon, LV_TEXT_ALIGN_CENTER, 0); lv_obj_center(icon);
-    text(lyrics_card, tr("歌词", "Lyrics"), 28, 124, 328, title);
-    text(lyrics_card, lyrics_ready ? tr("逐字歌词 / 封面 / 双语", "Live lyrics / Artwork") :
-         tr("请复制字体后重启", "Copy SD fonts and restart"), 30, 188, 324, small, muted);
+    text(lyrics_card, tr("歌词", "Lyrics"), 28, 124, 226, title);
+    text(lyrics_card, lyrics_ready ? tr("上位机实时同步", "Live lyrics") :
+         tr("请复制字体后重启", "Copy fonts and restart"), 30, 188, 224, small, muted);
 
-    auto *clock_card = card(home, 856, 128, 384, 256);
+    auto *clock_card = card(home, 958, 128, 282, 256);
     lv_obj_add_flag(clock_card, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(clock_card, open_clock, LV_EVENT_CLICKED, nullptr);
     auto *clock_icon = card(clock_card, 28, 28, 72, 72);
     lv_obj_set_style_bg_color(clock_icon, lv_color_hex(0x29433F), 0);
     icon = text(clock_icon, tr("时", "C"), 0, 0, 70, title, accent);
     lv_obj_set_style_text_align(icon, LV_TEXT_ALIGN_CENTER, 0); lv_obj_center(icon);
-    text(clock_card, tr("时钟", "Clock"), 28, 124, 328, title);
-    text(clock_card, tr("自动校时 / 多种风格", "Network time / Styles"), 30, 188, 324, small, muted);
+    text(clock_card, tr("时钟", "Clock"), 28, 124, 226, title);
+    text(clock_card, tr("自动校时 / 多种风格", "Network time / Styles"), 30, 188, 224, small, muted);
+
+    auto *music_card = card(home, 652, 128, 282, 256);
+    lv_obj_add_flag(music_card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(music_card, open_music, LV_EVENT_CLICKED, nullptr);
+    auto *music_icon = card(music_card, 28, 28, 72, 72);
+    lv_obj_set_style_bg_color(music_icon, lv_color_hex(0x29433F), 0);
+    icon = text(music_icon, tr("音", "M"), 0, 0, 70, title, accent);
+    lv_obj_set_style_text_align(icon, LV_TEXT_ALIGN_CENTER, 0); lv_obj_center(icon);
+    text(music_card, tr("音乐", "Music"), 28, 124, 226, title);
+    text(music_card, tr("本地播放 / 歌词 / 频谱", "Player / Lyrics / FFT"), 30, 188, 224, small, muted);
 
     settings_screen = screen();
     lv_obj_add_flag(settings_screen, LV_OBJ_FLAG_CLICKABLE);
     text(settings_screen, tr("设置 / Wi-Fi", "Settings / Wi-Fi"), 28, 21, 700, body);
+    usb_button = button(settings_screen, tr("USB 文件模式", "USB files"), 826, 18, 214, 48, usb_mode);
     button(settings_screen, tr("时钟风格", "Clock style"), 1060, 18, 196, 48, open_clock_settings);
     auto *list_panel = card(settings_screen, 24, 86, 490, 316);
     text(list_panel, tr("附近网络", "Nearby networks"), 18, 16, 300, body);
@@ -324,6 +377,8 @@ void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions ca
     selection_note = text(details, "", 28, 76, 658, small, muted);
     connect_button = button(details, tr("输入密码并连接", "Enter password"), 28, 128, 250, 58, connect_selected, true);
     scan_note = text(details, tr("点击搜寻，查看附近可用的 Wi-Fi", "Tap Search to find available Wi-Fi networks."), 28, 210, 658, small, muted);
+    storage_note = text(details, "", 28, 266, 658, small, muted);
+    lv_timer_create(storage_status, 500, nullptr);
     settings_status = text(settings_screen, "", 28, 418, 1220, small, muted);
 
     clock_settings = screen();

@@ -4,6 +4,7 @@
 #include "esp_private/usb_phy.h"
 #include "esp_log.h"
 #include "esp_attr.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "tusb.h"
@@ -11,6 +12,8 @@
 
 static usb_phy_handle_t phy;
 static bool ejected;
+static bool exit_requested;
+static portMUX_TYPE mode_lock = portMUX_INITIALIZER_UNLOCKED;
 // MSC 回调只在 TinyUSB 任务中执行。独立 DMA 缓冲同时覆盖未对齐和部分扇区请求。
 static DMA_ATTR uint8_t sector_buffer[4096];
 
@@ -21,7 +24,10 @@ void tud_msc_inquiry_cb(uint8_t lun, uint8_t vendor[8], uint8_t product[16], uin
     memcpy(revision, "1.00", 4);
 }
 bool tud_msc_test_unit_ready_cb(uint8_t lun) {
-    if (!ejected && storage_usb_ready()) return true;
+    portENTER_CRITICAL(&mode_lock);
+    bool accessible = !ejected && !exit_requested;
+    portEXIT_CRITICAL(&mode_lock);
+    if (accessible && storage_usb_ready()) return true;
     tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x3a, 0);
     return false;
 }
@@ -51,11 +57,24 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *
 }
 bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power, bool start, bool load_eject) {
     (void)lun; (void)power;
+    portENTER_CRITICAL(&mode_lock);
+    if (exit_requested) { portEXIT_CRITICAL(&mode_lock); return false; }
     if (load_eject) {
         ejected = !start;
-        if (ejected) ESP_LOGI("usb_msc", "电脑已弹出内存卡，可重启开发板加载复制的字体");
     }
+    bool now_ejected = ejected;
+    portEXIT_CRITICAL(&mode_lock);
+    if (load_eject && now_ejected) ESP_LOGI("usb_msc", "电脑已安全弹出，可在设置中退出 USB 文件模式");
     return true;
+}
+esp_err_t usb_msc_request_exit(void) {
+    if (!storage_usb_ready()) return ESP_ERR_INVALID_STATE;
+    portENTER_CRITICAL(&mode_lock);
+    // 与主机重新装入介质的回调互斥；退出获准后不再接受新的块读写。
+    bool allowed = ejected;
+    if (allowed) exit_requested = true;
+    portEXIT_CRITICAL(&mode_lock);
+    return allowed ? ESP_OK : ESP_ERR_NOT_FINISHED;
 }
 int32_t tud_msc_scsi_cb(uint8_t lun, const uint8_t command[16], void *buffer, uint16_t size) {
     (void)buffer; (void)size;
@@ -66,11 +85,24 @@ int32_t tud_msc_scsi_cb(uint8_t lun, const uint8_t command[16], void *buffer, ui
 }
 static void usb_task(void *arg) {
     (void)arg;
-    while (true) { tud_task_ext(10, false); vTaskDelay(1); }
+    while (true) {
+        tud_task_ext(10, false);
+        portENTER_CRITICAL(&mode_lock);
+        bool leaving = exit_requested;
+        portEXIT_CRITICAL(&mode_lock);
+        if (leaving) {
+            // 在全部同步块传输回调结束后，于 TinyUSB 所属任务中断开设备。
+            ESP_LOGI("usb_msc", "退出 USB 文件模式，重启恢复本地 SD 卡与音乐播放");
+            tud_disconnect();
+            vTaskDelay(pdMS_TO_TICKS(300));
+            esp_restart();
+        }
+        vTaskDelay(1);
+    }
 }
 esp_err_t usb_msc_start(void) {
-    esp_err_t ret = storage_export_usb();
-    if (ret != ESP_OK) ESP_LOGW("usb_msc", "内存卡暂不可用：%s，USB 将报告无介质", esp_err_to_name(ret));
+    // 默认保留本地 FAT 给音乐播放。设置中的显式交接才将介质呈现给电脑。
+    esp_err_t ret;
     // 依据板级 USB 副屏实现，IDF 5.5.4 的 UTMI PHY 对应独立 HS OTG 接口。
     // 不占用 GPIO26/27 的 FS PHY（这两个引脚已用于 LCD 复位和触摸）。
     usb_phy_config_t cfg = {.controller = USB_PHY_CTRL_OTG, .target = USB_PHY_TARGET_UTMI,

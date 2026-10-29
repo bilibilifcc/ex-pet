@@ -2,11 +2,14 @@
 #include "wire_protocol.h"
 #include "lyrics_ui.h"
 #include "storage.h"
+#include "music_transfer.h"
+#include "music_player.h"
 #include "esp_http_server.h"
 #include <new>
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_system.h"
 #include "freertos/task.h"
 #include <cmath>
 #include "artwork_transfer.h"
@@ -84,6 +87,8 @@ static void reply(double sequence, bool ok, const char *error = "") {
     cJSON_AddStringToObject(root, "artwork_capability", "artwork_rgb565_v1");
     cJSON_AddStringToObject(root, "artwork_id", artwork_id());
     cJSON_AddNumberToObject(root, "psram_free", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    cJSON_AddNumberToObject(root, "internal_free", heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    cJSON_AddNumberToObject(root, "internal_largest", heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     cJSON_AddBoolToObject(root, "sd_usb_ready", storage_usb_ready());
     cJSON_AddNumberToObject(root, "sd_sectors", storage_sector_count());
     cJSON_AddStringToObject(root, "id", active_id.c_str());
@@ -150,6 +155,7 @@ static void receive(const std::string &json) {
 }
 // 所有协议状态都只在 HTTP 服务任务中读写；监视任务仅投递检查工作。
 static void check_offline(void *) {
+    music_transfer_expire();
     if (online && esp_timer_get_time() - last_sync > 3000000 && lvgl_port_lock(100)) {
         lyrics_ui_disconnect();
         lvgl_port_unlock();
@@ -213,9 +219,17 @@ static esp_err_t websocket(httpd_req_t *req) {
 static esp_err_t health(httpd_req_t *req) {
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    return httpd_resp_sendstr(req, ready ?
-        "{\"service\":\"LyricsP4\",\"transport\":\"websocket\",\"fonts_ready\":true}" :
-        "{\"service\":\"LyricsP4\",\"transport\":\"websocket\",\"fonts_ready\":false}");
+    char status[512];
+    snprintf(status, sizeof(status),
+        "{\"service\":\"LyricsP4\",\"transport\":\"websocket\",\"fonts_ready\":%s,"
+        "\"uptime_ms\":%lld,\"reset_reason\":%d,\"psram_free\":%u,\"internal_free\":%u,\"internal_largest\":%u,\"dma_free\":%u,\"music_stack_free\":%u}",
+        ready ? "true" : "false", (long long)(esp_timer_get_time() / 1000), int(esp_reset_reason()),
+        unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
+        unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+        unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+        unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)),
+        unsigned(music_player_stack_free()));
+    return httpd_resp_sendstr(req, status);
 }
 static void watchdog(void *) {
     while (true) {
@@ -244,6 +258,7 @@ esp_err_t transport_start(bool fonts_ready) {
     info.method = HTTP_GET;
     info.handler = health;
     if (ret == ESP_OK) ret = httpd_register_uri_handler(server, &info);
+    if (ret == ESP_OK) ret = music_transfer_register(server);
     if (ret == ESP_OK && xTaskCreate(watchdog, "lyrics_ws_watch", 3072, nullptr, 3, nullptr) != pdPASS)
         ret = ESP_ERR_NO_MEM;
     if (ret != ESP_OK) { httpd_stop(server); server = nullptr; return ret; }

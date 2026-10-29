@@ -8,6 +8,8 @@
 #include "diskio_sdmmc.h"
 #include "ff.h"
 #include <stdio.h>
+#include <stdatomic.h>
+#include "freertos/FreeRTOS.h"
 
 static const char *TAG = "storage";
 static sdmmc_card_t card_data;
@@ -15,8 +17,29 @@ static sdmmc_card_t *card;
 static sd_pwr_ctrl_handle_t power;
 static BYTE drive = FF_DRV_NOT_USED;
 static char drive_path[8];
-static bool fs_mounted;
-static bool exported;
+static atomic_bool fs_mounted;
+static atomic_bool exported;
+static unsigned leases;
+static portMUX_TYPE ownership = portMUX_INITIALIZER_UNLOCKED;
+
+bool storage_acquire(void) {
+    portENTER_CRITICAL(&ownership);
+    bool ok = fs_mounted && !exported;
+    if (ok) ++leases;
+    portEXIT_CRITICAL(&ownership);
+    return ok;
+}
+void storage_release(void) {
+    portENTER_CRITICAL(&ownership);
+    if (leases) --leases;
+    portEXIT_CRITICAL(&ownership);
+}
+bool storage_local_ready(void) {
+    portENTER_CRITICAL(&ownership);
+    bool ok = fs_mounted && !exported;
+    portEXIT_CRITICAL(&ownership);
+    return ok;
+}
 
 esp_err_t storage_mount(void)
 {
@@ -80,11 +103,16 @@ fail:
 esp_err_t storage_export_usb(void)
 {
     if (!card) return ESP_ERR_NOT_FOUND;
+    portENTER_CRITICAL(&ownership);
+    bool busy = leases != 0;
+    if (!busy) exported = true;
+    portEXIT_CRITICAL(&ownership);
+    if (busy) return ESP_ERR_INVALID_STATE;
     if (fs_mounted) {
         // 所有字体文件此时已关闭。撤销本地 FAT 挂载后才允许 USB 原始块访问。
-        if (f_mount(NULL, drive_path, 0) != FR_OK) return ESP_FAIL;
+        if (f_mount(NULL, drive_path, 0) != FR_OK) { exported = false; return ESP_FAIL; }
         esp_err_t ret = esp_vfs_fat_unregister_path("/sdcard");
-        if (ret != ESP_OK) return ret;
+        if (ret != ESP_OK) return ret; // FAT 已卸载，保持禁止本地访问。
         ff_diskio_unregister(drive);
         drive = FF_DRV_NOT_USED;
         fs_mounted = false;
@@ -93,7 +121,7 @@ esp_err_t storage_export_usb(void)
     ESP_LOGI(TAG, "内存卡已独占交给 USB；复制并安全弹出后重启以加载新字体");
     return ESP_OK;
 }
-bool storage_usb_ready(void) { return card && exported; }
+bool storage_usb_ready(void) { return card && exported && !fs_mounted; }
 unsigned int storage_sector_count(void) { return card ? card->csd.capacity : 0; }
 unsigned int storage_sector_size(void) { return card ? card->csd.sector_size : 512; }
 static bool valid_range(unsigned int sector, unsigned int count) {

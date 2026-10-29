@@ -11,9 +11,12 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QLineEdit,
-    QSizePolicy, QVBoxLayout, QWidget,
+    QSizePolicy, QVBoxLayout, QWidget, QFileDialog, QInputDialog,
 )
 from gui_worker import SyncWorker
+from music_upload_worker import MusicUploadWorker
+from music_upload import collect_files, qrc_target_stem
+from qrc_import import music_stem
 from bridge import numeric
 from websocket_transport import normalize_url
 from lyrics_host.languages import project_lyrics
@@ -70,6 +73,7 @@ class Window(QMainWindow):
         self.last_board = None
         self.last_latency = None
         self.current_status = "idle"
+        self.music_upload = None
         canvas = QWidget()
         self.setCentralWidget(canvas)
         layout = QVBoxLayout(canvas)
@@ -222,6 +226,18 @@ class Window(QMainWindow):
         progress_row.addWidget(self.time)
         layout.addLayout(progress_row)
 
+        import_row = QHBoxLayout()
+        self.import_button = QPushButton("导入音乐 / 歌词到屏幕")
+        self.import_button.clicked.connect(self.import_music)
+        import_row.addWidget(self.import_button)
+        self.import_status = text("支持 MP3、WAV；QRC 自动转换为逐字歌词", "muted")
+        import_row.addWidget(self.import_status, 1)
+        self.import_cancel = QPushButton("取消导入")
+        self.import_cancel.clicked.connect(lambda: self.music_upload.stop() if self.music_upload else None)
+        self.import_cancel.hide()
+        import_row.addWidget(self.import_cancel)
+        layout.addLayout(import_row)
+
         bottom = QHBoxLayout()
         self.log_button = QPushButton("查看日志")
         self.log_button.setObjectName("quiet")
@@ -361,7 +377,65 @@ class Window(QMainWindow):
             self.device.setText("屏幕字体已就绪  ·  SD 卡已识别" if self.last_board.get("sd_usb_ready") else "屏幕字体已就绪")
         self.summary.setText(f"已同步 {len(lines)} 行歌词" if self.current_status == "connected" else "媒体服务已就绪")
 
+    def import_music(self):
+        try:
+            address = normalize_url(self.address.text())
+        except ValueError as error:
+            QMessageBox.warning(self, "导入音乐", str(error))
+            return
+        paths, _ = QFileDialog.getOpenFileNames(self, "选择音乐或歌词（同名歌词自动导入）", "",
+            "音乐与歌词 (*.mp3 *.wav *.lrc *.json *.qrc);;所有文件 (*)")
+        if not paths:
+            return
+        try:
+            files = collect_files(paths)
+            qrc_targets = {}
+            for path in files:
+                if path.suffix.lower() != ".qrc":
+                    continue
+                suggestion = qrc_target_stem(path, files)
+                name, accepted = QInputDialog.getText(self, "QRC 配套歌曲",
+                    f"{path.name}\n开发板上配套音乐的文件名（不含 .mp3 / .wav）：", text=suggestion)
+                if not accepted:
+                    return
+                qrc_targets[str(path)] = music_stem(name)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "导入音乐", str(error))
+            return
+        self.import_button.setEnabled(False)
+        self.import_cancel.show()
+        self.import_status.setText("正在连接屏幕…")
+        self.music_upload = MusicUploadWorker(address, paths, self, qrc_targets=qrc_targets)
+        self.music_upload.progress.connect(lambda name, percent: self.import_status.setText(f"正在处理 {name} · {percent}%"))
+        self.music_upload.result.connect(self.music_import_result)
+        self.music_upload.finished.connect(self.music_import_finished)
+        self.music_upload.start()
+
+    def music_import_result(self, success, message):
+        self.import_status.setText("导入完成" if success else "导入未完成")
+        self.append_log(message)
+        if not self.closing:
+            if success:
+                QMessageBox.information(self, "导入音乐", message)
+            else:
+                QMessageBox.warning(self, "导入音乐", message)
+
+    def music_import_finished(self):
+        self.import_button.setEnabled(True)
+        self.import_cancel.hide()
+        if self.music_upload:
+            self.music_upload.deleteLater()
+            self.music_upload = None
+        if self.closing and not self.worker.isRunning():
+            self.close()
+
     def closeEvent(self, event):
+        if self.music_upload and self.music_upload.isRunning():
+            self.closing = True
+            self.music_upload.stop()
+            self.worker.stop()
+            event.ignore()
+            return
         if self.worker.isRunning():
             self.closing = True
             self.connect_button.setEnabled(False)

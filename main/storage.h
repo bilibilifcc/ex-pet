@@ -7,6 +7,10 @@ extern "C" {
 #endif
 esp_err_t storage_mount(void);
 esp_err_t storage_export_usb(void);
+// 每个持续使用 FAT 的操作持有租约；USB 交接只有在全部租约释放后才能进行。
+bool storage_acquire(void);
+void storage_release(void);
+bool storage_local_ready(void);
 bool storage_usb_ready(void);
 unsigned int storage_sector_count(void);
 unsigned int storage_sector_size(void);

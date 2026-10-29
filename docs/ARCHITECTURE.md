@@ -1,6 +1,6 @@
 # 架构设计
 
-本工程将 Windows 媒体读取、歌词解码和图片处理放在电脑端，ESP32-P4 负责本地绘制与播放时间补间。两端通过同一局域网的 WebSocket 传递结构化数据，避免持续传输整屏像素；字体存放于 SD 卡，启动时加载到 PSRAM。
+实时歌词模式将 Windows 媒体读取、歌词解码和图片处理放在电脑端，ESP32-P4 负责本地绘制与播放时间补间。本地音乐模式由 P4 直接读取 SD 卡、解码音频并输出到 ES8389，同时计算频谱。两端通过同一局域网的 WebSocket 传递结构化数据，避免持续传输整屏像素；字体存放于 SD 卡，启动时加载到 PSRAM。
 
 返回 [项目介绍](../README.md) · [使用与开发指南](USAGE.md) · [驱动与代码来源](SOURCE_NOTES.md)
 
@@ -60,11 +60,30 @@ GUI 中的五行文字预览由 Qt 绘制；独立仿真运行原生 LVGL，可�
 
 ## 应用导航与触屏配网
 
-开机显示首页，提供设置、歌词和时钟三个入口；设置、歌词与时钟页长按约0.8秒返回首页，不显示返回按钮。通过指针输入设备的长按事件统一处理，忽略移动手势，并等待松手防止首页误点击；密码页保留键盘操作，不触发退出。首页、网络列表和密码页复用歌词的深色背景、圆角面板、绿色强调色及 SD 字体。歌词继续接收最新状态，切到设置时停止隐藏歌词的播放绘制，收到数据不会切换当前页面。
+开机显示首页，提供设置、歌词、音乐和时钟四个入口；设置、歌词、音乐与时钟页长按约0.8秒返回首页，不显示返回按钮。通过指针输入设备的长按事件统一处理，忽略移动手势，并等待松手防止首页误点击；密码页保留键盘操作，不触发退出。首页、网络列表和密码页复用歌词的深色背景、圆角面板、绿色强调色及 SD 字体。歌词继续接收最新状态，切到设置时停止隐藏歌词的播放绘制，收到数据不会切换当前页面。
 
 触摸回调 → 无阻塞命令队列 → `wifi_settings` 网络任务 → ESP WiFi Remote → C5 Hosted → 路由器。扫描结果按信号排序并按 SSID 去重；选择个人网络后用 LVGL 键盘输入密码。事件回调只记录关联、DHCP、扫描完成和断开原因，网络任务处理远程调用、重试及 NVS，再持有 LVGL 锁发布界面快照，避免网络操作阻塞触屏。
 
 凭据在连接目标 SSID 并取得 IP 后才作为单个 NVS blob 保存；认证失败或25秒连接超时保留原保存记录，等待用户重新选择。启动优先读取有效 NVS，否则使用 SD `wifi.json`，两者通过相同规则校验。扫描超时为20秒，断线重连间隔5秒，正在扫描或等待 DHCP 时不重复发起连接。更改网络无需重新挂载 SD，保持 FAT 与 MSC 的独占边界。
+
+## 本地音乐数据流
+
+```mermaid
+flowchart LR
+    Desktop[上位机 GUI / CLI] -->|独立 WebSocket /music：LYR1 分块与 SHA-256| Upload[HTTP 上传任务]
+    Upload -->|校验后重命名| SD[SD musics 目录]
+    SD --> Player[音乐任务：MP3 解码 / WAV PCM 读取]
+    SD --> Lyrics[LRC / 逐字 JSON]
+    Player --> PCM[16位 PCM 缓冲]
+    PCM --> I2S[I²S / ES8389 / 功放]
+    PCM --> FFT[1024点 FFT / 32频带]
+    Player --> Snapshot[互斥快照]
+    Lyrics --> Snapshot
+    FFT --> Snapshot
+    Snapshot --> UI[LVGL 音乐页]
+```
+
+音乐任务独占解码器与播放文件，触摸通过非阻塞队列控制。HTTP 上传使用自己的临时文件与存储租约，独立 `/music` 连接不会替换 `/ws` 实时歌词客户端。UI 每60ms读取快照，隐藏时停止绘制；返回首页继续播放。FFT来自实际解码PCM，不上传额外频谱文件。支持范围、时长估算和定位取舍见 [音乐播放器](MUSIC.md)。
 
 ## 为什么在 P4 本地绘制
 
@@ -91,16 +110,18 @@ LYR1 帧格式为 `LYR1` 魔数、4 字节小端正文长度、4 字节小端 CR
 flowchart LR
     SD[SD 卡 FAT32 字体] -->|开机挂载并读取| RAM[PSRAM 字体数据]
     RAM --> Render[TinyTTF 动态字形渲染]
-    RAM --> Load[读取结束、关闭文件]
-    Load --> Unmount[卸载本地 FAT]
+    SD --> Player[保持本地挂载：音乐读取与上传]
+    Player --> Load[设置中确认 USB 文件模式]
+    Load --> Stop[停止播放并等待全部文件租约释放]
+    Stop --> Unmount[卸载本地 FAT]
     Unmount --> MSC[独立 USB HS OTG MSC]
     MSC <-->|独占访问 SD 块设备| PC[电脑复制字体]
     PC --> Eject[安全弹出后重启加载]
 ```
 
-`app_main()` 的顺序为：初始化屏幕和 LVGL、挂接触摸 → 释放 C5 BOOT 并显式初始化 Hosted Slot 1／远程 Wi-Fi 驱动 → 读取 NVS 配网记录 → 挂载 SD Slot 0，读取两份字体及作为后备的 wifi.json → 创建歌词、设置、时钟和应用首页 → 卸载本地 FAT 并启动 MSC → 启动 WebSocket HTTP 服务和 Wi-Fi STA，等待 DHCP 地址。两份字体共 15,137,896 字节，常驻 32 MiB PSRAM；18/24/36/56/200px 字号共享字体源数据。封面和背景常驻约 162 KiB，切换时可能短暂保留两份。
+`app_main()` 的顺序为：初始化屏幕和 LVGL、挂接触摸 → 释放 C5 BOOT 并显式初始化 Hosted Slot 1／远程 Wi-Fi 驱动 → 读取 NVS 配网记录 → 挂载 SD Slot 0，读取两份字体及作为后备的 wifi.json → 创建歌词、设置、音乐、时钟和应用首页 → 启动无介质 MSC，保留本地 FAT 并启动音乐任务 → 启动 WebSocket HTTP 服务和 Wi-Fi STA，等待 DHCP 地址。字体缺失时自动将卡交给 USB 恢复。两份字体共 15,137,896 字节，常驻 32 MiB PSRAM；18/24/36/56/200px 字号共享字体源数据。封面和背景常驻约 162 KiB，切换时可能短暂保留两份。
 
-USB Serial/JTAG 仅用于烧录和诊断，Windows 上当前为 COM7；歌词数据已改走 WebSocket。独立 USB HS OTG 用于 MSC，把整张 SD 卡交给电脑，不能与本地 FAT 同时挂载。电脑安全弹出后不会自动重新挂载，更新字体或首次配网 wifi.json 需重启（已保存网络优先，运行中可在设置更换网络）。固件不自动格式化、不管理运行中的 SD 热插拔；缺卡时 MSC 报告无介质。
+USB Serial/JTAG 仅用于烧录和诊断，Windows 上当前为 COM7；歌词数据已改走 WebSocket。独立 USB HS OTG 用于 MSC，正常启动报告无介质，设置中显式切换后才把整张 SD 卡交给电脑，不能与本地 FAT 同时挂载。播放、扫描与上传通过计数租约阻止交接时仍有文件访问。电脑安全弹出后可在设置中点击“退出 USB 文件模式”；退出请求与主机装入回调通过短临界区互斥，退出获准后拒绝新的介质访问，由TinyUSB任务在同步块传输结束后断开USB并重启恢复本地FAT。未收到安全弹出则拒绝退出。更新字体或首次配网 wifi.json 也通过此重启加载（已保存网络优先，运行中可在设置更换网络）。固件不自动格式化、不管理运行中的 SD 热插拔；缺卡时 MSC 报告无介质。
 
 ## 并发与所有权
 
@@ -113,7 +134,7 @@ USB Serial/JTAG 仅用于烧录和诊断，Windows 上当前为 COM7；歌词数
 
 | 环境 | 依赖 | 声明／入口 |
 | --- | --- | --- |
-| P4 固件 | ESP-IDF 5.5.4、C/C++（C++17）、LVGL 9.5.0、esp_lvgl_port 2.7.2、TinyUSB 0.21.0~1、esp_hosted 2.12.9、esp_wifi_remote 1.6.1、IDF HTTP Server | `main/idf_component.yml`、`dependencies.lock`、`scripts/build.cmd` |
+| P4 固件 | ESP-IDF 5.5.4、C/C++（C++17）、LVGL 9.5.0、esp_lvgl_port 2.7.2、TinyUSB 0.21.0~1、esp_hosted 2.12.9、esp_wifi_remote 1.6.1、esp_audio_codec 2.5.0、esp_codec_dev 1.6.2、IDF HTTP Server | `main/idf_component.yml`、`dependencies.lock`、`scripts/build.cmd` |
 | 桌面同步 | Python 3.11、websocket-client 1.8.0、PySide6 Essentials 6.8.3、Pillow 11.3.0、WinRT Python 3.2.1 系列 | `tools/requirements.txt`、`tools/lyrics_host/requirements.txt` |
 | QRC 解码 | PATH 中的 Node.js、随仓库保存的解码模块 | `tools/lyrics_host/decode_qrc.mjs` 及 `tools/lyrics_host/vendor/qrc/` |
 | Windows 仿真 | Visual Studio C++ 工具链、CMake、Ninja、Windows SDK/WIC、已有 LVGL 9.4 源码 | `simulator/CMakeLists.txt`、`scripts/preview.cmd` |
@@ -121,7 +142,7 @@ USB Serial/JTAG 仅用于烧录和诊断，Windows 上当前为 COM7；歌词数
 
 CMD 入口仍使用本机 `D:\Environments\ESP32P4Env\activate.bat` 与 `D:\Programs\VS2026\VC\Auxiliary\Build\vcvars64.bat`，仿真 LVGL 默认位于 `D:\Codes\Lvglsim\lv_port_pc_visual_studio\LvglPlatform\lvgl`。迁移机器时需调整这些入口／CMake 的 `LVGL_SOURCE_DIR`；运行现有字体不需要安装 fonttools 或访问 Windows 字体目录。
 
-目标硬件为 P4 v1.3、16 MiB Flash、32 MiB PSRAM、AXS15260 6.2 寸屏，逻辑画面为 1280×452，PPA 使用 270° 旋转。板级基线是参考仓库明确指定的 `origin/main`，不是其本地 `mipi_lcd` 或 P4X v3.x 工程。当前固件启用 C5/Wi-Fi，未启用音频；Hosted 固定使用 Slot 1，SD 卡使用 Slot 0，清理不得调用全局 Host 反初始化。C5 已刷 Hosted 固件，不启用自动首刷。网络配置、地址和版本要求见 [联网指南](NETWORK.md)。接线与历史来源见 [使用指南](USAGE.md#接线依据) 和 [来源说明](SOURCE_NOTES.md)。
+目标硬件为 P4 v1.3、16 MiB Flash、32 MiB PSRAM、AXS15260 6.2 寸屏，逻辑画面为 1280×452，PPA 使用 270° 旋转。板级基线是参考仓库明确指定的 `origin/main`，不是其本地 `mipi_lcd` 或 P4X v3.x 工程。当前固件启用 C5/Wi-Fi 和 ES8389 音频输出；Hosted 固定使用 Slot 1，SD 卡使用 Slot 0，清理不得调用全局 Host 反初始化。C5 已刷 Hosted 固件，不启用自动首刷。网络配置、地址和版本要求见 [联网指南](NETWORK.md)。接线与历史来源见 [使用指南](USAGE.md#接线依据) 和 [来源说明](SOURCE_NOTES.md)。
 
 ## 验证入口
 
