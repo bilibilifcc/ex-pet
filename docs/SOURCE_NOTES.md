@@ -26,3 +26,7 @@
 - USB MSC 使用与板级驱动相同的 TinyUSB 0.21.0~1。HS PHY 初始化参考原驱动 `main/usb_screen/app_usb.c`；标准 MSC 描述符参考本机 ESP-IDF 5.5.4 的 `examples/peripherals/usb/device/tusb_msc`。块设备读写及独占交接为本工程实现，未复用原驱动的 Flash assets 分区或向卡写入预置内容。
 
 原有两个参考工程均保持原状态，本工程不依赖其源文件路径。只有电脑预览构建继续使用现有 `D:\Codes\Lvglsim` 的 LVGL 源码；如移动机器，应通过 CMake 的 `LVGL_SOURCE_DIR` 指定新的位置，并更新本机工具入口路径。
+
+## IconPark 界面图标（2026-11-01）
+
+首页、Wi-Fi状态及设置侧栏使用 [ByteDance IconPark](https://github.com/bytedance/IconPark) 的outline图标，固定 `@icon-park/svg 1.4.2`。上游导出的SVG和完整Apache-2.0许可保存在 `assets/icons/iconpark/`，本工程调整描边宽度和颜色，未手工重画图形路径。`tools/build_ui_icons.mjs` 通过构建时依赖 `@resvg/resvg-js 2.6.2`（MIT）生成A8掩码；该工具不链接进固件。依赖版本与完整性由 `tools/icon_assets/package-lock.json` 固定。

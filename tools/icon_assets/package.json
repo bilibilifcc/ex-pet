@@ -1,0 +1,9 @@
+{
+  "name": "tick-icon-assets",
+  "private": true,
+  "description": "Build-time IconPark SVG rasterization for LVGL A8 masks",
+  "dependencies": {
+    "@icon-park/svg": "1.4.2",
+    "@resvg/resvg-js": "2.6.2"
+  }
+}

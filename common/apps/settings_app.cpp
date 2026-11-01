@@ -1,4 +1,5 @@
-#include "app_theme.h"
+#include "monochrome_theme.h"
+#include "app_icons.h"
 #include "settings_app.h"
 #include "app_manager.h"
 #include "app_registry.h"
@@ -7,13 +8,16 @@
 #include <cstdio>
 
 namespace {
-using namespace app_theme;
+using namespace monochrome;
 lv_obj_t *settings_screen, *password_screen;
 lv_timer_t *storage_timer;
 lv_obj_t *settings_status, *network_list, *scan_button, *scan_note;
 lv_obj_t *selection_title, *selection_note, *connect_button, *password_area, *keyboard, *password_error;
 lv_obj_t *show_password;
-lv_obj_t *clock_settings, *clock_choice_note;
+lv_obj_t *clock_choice_note, *ip_address;
+enum class Section { Wifi, Clock, Storage };
+Section section = Section::Wifi;
+lv_obj_t *sections[3], *side_rows[3], *side_icons[3], *side_labels[3];
 lv_obj_t *storage_note;
 lv_obj_t *usb_button;
 bool usb_requested;
@@ -37,8 +41,9 @@ lv_obj_t *button(lv_obj_t *parent, const char *value, int x, int y, int width, i
     lv_obj_set_pos(obj, x, y);
     lv_obj_set_size(obj, width, height);
     lv_obj_set_style_radius(obj, 12, 0);
-    lv_obj_set_style_bg_color(obj, lv_color_hex(primary ? accent : 0x223941), 0);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(primary ? accent : control), 0);
     lv_obj_set_style_shadow_width(obj, 0, 0);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(primary ? 0xCCCCCC : 0x404040), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(obj, LV_OPA_50, LV_STATE_DISABLED);
     auto *label = text(obj, value, 0, 0, width - 16, small, primary ? background : foreground);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
@@ -81,7 +86,7 @@ void scan(lv_event_t *) {
 }
 
 void storage_status(lv_timer_t *) {
-    if (!storage_note || !music_actions.snapshot || lv_screen_active() != settings_screen) return;
+    if (!storage_note || !music_actions.snapshot || lv_screen_active() != settings_screen || section != Section::Storage) return;
     MusicSnapshot snapshot;
     if (!music_actions.snapshot(snapshot)) return;
     lv_label_set_text(lv_obj_get_child(usb_button, 0), snapshot.usb_mode ?
@@ -102,8 +107,19 @@ void usb_mode(lv_event_t *) {
     lv_obj_set_style_bg_color(dialog, lv_color_hex(panel), 0);
     lv_obj_set_style_text_color(dialog, lv_color_hex(foreground), 0);
     lv_obj_set_width(dialog, 760);
-    lv_msgbox_add_close_button(dialog);
+    auto *close = lv_msgbox_add_close_button(dialog);
+    lv_obj_set_style_bg_color(close, lv_color_hex(control), 0);
+    lv_obj_set_style_bg_color(close, lv_color_hex(0x404040), LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(close, lv_color_hex(foreground), 0);
+    for (auto *part : {lv_msgbox_get_header(dialog), lv_msgbox_get_content(dialog)}) {
+        lv_obj_set_style_bg_color(part, lv_color_hex(panel), 0);
+        lv_obj_set_style_text_color(part, lv_color_hex(foreground), 0);
+    }
     auto *confirm = lv_msgbox_add_footer_button(dialog, exiting ? "退出并重启" : "进入 USB 文件模式");
+    lv_obj_set_style_bg_color(lv_msgbox_get_footer(dialog), lv_color_hex(panel), 0);
+    lv_obj_set_style_bg_color(confirm, lv_color_hex(control), 0);
+    lv_obj_set_style_bg_color(confirm, lv_color_hex(0x404040), LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(confirm, lv_color_hex(foreground), 0);
     lv_obj_add_event_cb(confirm, [](lv_event_t *e) {
         auto *box = static_cast<lv_obj_t *>(lv_event_get_user_data(e));
         bool exiting = lv_obj_get_user_data(box) != nullptr;
@@ -114,14 +130,31 @@ void usb_mode(lv_event_t *) {
         }
     }, LV_EVENT_CLICKED, dialog);
 }
-void open_clock_settings(lv_event_t *) { lv_screen_load(clock_settings); }
-void open_wifi_settings(lv_event_t *) { lv_screen_load(settings_screen); }
+void show_section(Section next, bool request_scan = true) {
+    section = next;
+    for (int i = 0; i < 3; ++i) {
+        const bool current = i == int(section);
+        if (current) lv_obj_remove_flag(sections[i], LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(sections[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_color(side_rows[i], lv_color_hex(current ? accent : panel), 0);
+        lv_obj_set_style_bg_color(side_rows[i], lv_color_hex(current ? 0xCCCCCC : 0x404040), LV_STATE_PRESSED);
+        lv_obj_set_style_text_color(side_labels[i], lv_color_hex(current ? background : foreground), 0);
+        lv_obj_set_style_image_recolor(side_icons[i], lv_color_hex(current ? background : foreground), 0);
+    }
+    if (section == Section::Storage) storage_status(nullptr);
+    if (request_scan && section == Section::Wifi && wifi.available && !wifi.connecting && !wifi.scanning) scan(nullptr);
+}
+void choose_section(lv_event_t *event) {
+    auto next = static_cast<Section>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(event)));
+    if (next != section) show_section(next);
+}
 
 void update_clock_choices(ClockStyle style) {
     for (size_t i = 0; i < clock_choices.size(); ++i) {
         auto *choice = clock_choices[i];
         const auto &info = clock_ui_style_info(i);
-        lv_obj_set_style_bg_color(choice, lv_color_hex(info.id == style ? accent : 0x223941), 0);
+        lv_obj_set_style_bg_color(choice, lv_color_hex(info.id == style ? accent : control), 0);
+        lv_obj_set_style_bg_color(choice, lv_color_hex(info.id == style ? 0xCCCCCC : 0x404040), LV_STATE_PRESSED);
         lv_obj_set_style_text_color(lv_obj_get_child(choice, 0), lv_color_hex(info.id == style ? background : foreground), 0);
         enable(choice, !style_saving);
     }
@@ -159,21 +192,22 @@ void render_networks() {
         auto *row = lv_button_create(network_list);
         lv_obj_set_pos(row, 0, y);
         int row_height = body->line_height + small->line_height + 18;
-        lv_obj_set_size(row, 450, row_height);
+        lv_obj_set_size(row, 356, row_height);
         lv_obj_set_style_radius(row, 12, 0);
-        lv_obj_set_style_bg_color(row, lv_color_hex(wifi.connected && wifi.ssid == network.ssid ? 0x29433F : 0x223941), 0);
+        lv_obj_set_style_bg_color(row, lv_color_hex(wifi.connected && wifi.ssid == network.ssid ? monochrome::selected : control), 0);
+        lv_obj_set_style_bg_color(row, lv_color_hex(0x404040), LV_STATE_PRESSED);
         lv_obj_set_style_shadow_width(row, 0, 0);
         lv_obj_set_style_pad_all(row, 0, 0);
-        text(row, network.ssid.c_str(), 14, 7, 420, body);
+        text(row, network.ssid.c_str(), 14, 7, 328, body);
         char info[96];
         snprintf(info, sizeof(info), "%s  /  %d dBm", network.secured ? tr("加密", "Secured") : tr("开放", "Open"), network.rssi);
-        text(row, info, 14, body->line_height + 10, 420, small, muted);
+        text(row, info, 14, body->line_height + 10, 328, small, muted);
         lv_obj_add_event_cb(row, choose_network, LV_EVENT_CLICKED, reinterpret_cast<void *>(i));
         y += row_height + 10;
     }
     if (wifi.networks.empty()) {
         text(network_list, tr("尚未发现网络，点击搜寻重试", "No networks found. Tap Search to retry."),
-             14, 28, 420, small, muted);
+             14, 28, 328, small, muted);
     }
 }
 
@@ -239,53 +273,87 @@ lv_obj_t *settings_app_create(const AppServices &services) {
     localized = lyrics_ui_small_font() != nullptr;
     small = localized ? lyrics_ui_small_font() : LV_FONT_DEFAULT;
     body = localized ? lyrics_ui_body_font() : LV_FONT_DEFAULT;
-    settings_screen = app_theme::screen(small);
+    settings_screen = monochrome::screen(small);
     lv_obj_add_flag(settings_screen, LV_OBJ_FLAG_CLICKABLE);
-    text(settings_screen, tr("设置 / Wi-Fi", "Settings / Wi-Fi"), 28, 21, 700, body);
-    usb_button = button(settings_screen, tr("USB 文件模式", "USB files"), 826, 18, 214, 48, usb_mode);
-    button(settings_screen, tr("时钟风格", "Clock style"), 1060, 18, 196, 48, open_clock_settings);
-    auto *list_panel = card(settings_screen, 24, 86, 490, 316);
-    text(list_panel, tr("附近网络", "Nearby networks"), 18, 16, 300, body);
-    scan_button = button(list_panel, tr("搜寻", "Search"), 358, 10, 110, 46, scan, true);
+    text(settings_screen, tr("设置", "Settings"), 32, 22, 700, lyrics_ui_title_font() ? lyrics_ui_title_font() : body);
+    auto *sidebar = card(settings_screen, 24, 82, 240, 342);
+    lv_obj_set_style_border_width(sidebar, 0, 0);
+    const char *names_cn[] = {"Wi-Fi 设置", "时钟风格", "USB 文件"};
+    const char *names_en[] = {"Wi-Fi", "Clock style", "USB files"};
+    const AppIcon icons[] = {AppIcon::Wifi, AppIcon::Clock, AppIcon::Usb};
+    for (int i = 0; i < 3; ++i) {
+        auto *row = lv_button_create(sidebar);
+        side_rows[i] = row;
+        lv_obj_set_pos(row, 12, 14 + i * 78); lv_obj_set_size(row, 216, 64);
+        lv_obj_set_style_radius(row, 14, 0);
+        lv_obj_set_style_shadow_width(row, 0, 0);
+        lv_obj_set_style_bg_color(row, lv_color_hex(panel), 0);
+        lv_obj_set_style_pad_all(row, 0, 0);
+        side_icons[i] = app_icon_create(row, icons[i], 28);
+        lv_obj_set_pos(side_icons[i], 14, 18);
+        side_labels[i] = text(row, localized ? names_cn[i] : names_en[i], 56, 0, 150, small);
+        lv_obj_align(side_labels[i], LV_ALIGN_LEFT_MID, 56, 0);
+        lv_obj_add_event_cb(row, choose_section, LV_EVENT_CLICKED, reinterpret_cast<void *>(uintptr_t(i)));
+        sections[i] = lv_obj_create(settings_screen);
+        lv_obj_remove_style_all(sections[i]);
+        lv_obj_set_pos(sections[i], 292, 82); lv_obj_set_size(sections[i], 964, 342);
+        lv_obj_remove_flag(sections[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(sections[i], LV_OBJ_FLAG_SCROLLABLE);
+    }
+    auto *wifi_page = sections[0];
+    text(wifi_page, tr("Wi-Fi 设置", "Wi-Fi settings"), 0, 3, 400, body);
+    ip_address = text(wifi_page, "IP: --", 432, 6, 532, small, muted);
+    lv_obj_set_style_text_align(ip_address, LV_TEXT_ALIGN_RIGHT, 0);
+    auto *list_panel = card(wifi_page, 0, 52, 400, 254);
+    text(list_panel, tr("附近网络", "Networks"), 18, 14, 210, body);
+    scan_button = button(list_panel, tr("搜寻", "Search"), 274, 8, 108, 44, scan, true);
     network_list = lv_obj_create(list_panel);
     lv_obj_remove_style_all(network_list);
-    lv_obj_set_pos(network_list, 16, 68); lv_obj_set_size(network_list, 458, 232);
+    lv_obj_set_pos(network_list, 16, 66); lv_obj_set_size(network_list, 368, 176);
     lv_obj_set_scroll_dir(network_list, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(network_list, LV_SCROLLBAR_MODE_AUTO);
-    auto *details = card(settings_screen, 538, 86, 718, 316);
-    selection_title = text(details, tr("选择一个网络", "Select a network"), 26, 24, 662, body);
-    selection_note = text(details, "", 28, 76, 658, small, muted);
-    connect_button = button(details, tr("输入密码并连接", "Enter password"), 28, 128, 250, 58, connect_selected, true);
-    scan_note = text(details, tr("点击搜寻，查看附近可用的 Wi-Fi", "Tap Search to find available Wi-Fi networks."), 28, 210, 658, small, muted);
-    storage_note = text(details, "", 28, 266, 658, small, muted);
-    storage_timer = lv_timer_create(storage_status, 500, nullptr);
-    lv_timer_pause(storage_timer);
-    settings_status = text(settings_screen, "", 28, 418, 1220, small, muted);
+    scrollbar(network_list);
+    auto *details = card(wifi_page, 416, 52, 548, 254);
+    selection_title = text(details, tr("选择一个网络", "Select a network"), 22, 20, 500, body);
+    selection_note = text(details, "", 22, 66, 500, small, muted);
+    lv_label_set_long_mode(selection_note, LV_LABEL_LONG_WRAP); lv_obj_set_height(selection_note, 54);
+    connect_button = button(details, tr("输入密码并连接", "Enter password"), 22, 130, 260, 52, connect_selected, true);
+    scan_note = text(details, tr("点击搜寻，查看附近网络", "Search for nearby Wi-Fi."), 22, 204, 500, small, muted);
+    settings_status = text(wifi_page, "", 0, 314, 964, small, muted);
 
-    clock_settings = app_theme::screen(small);
-    lv_obj_add_flag(clock_settings, LV_OBJ_FLAG_CLICKABLE);
-    text(clock_settings, tr("设置 / 时钟", "Settings / Clock"), 28, 21, 700, body);
-    button(clock_settings, "Wi-Fi", 1060, 18, 196, 48, open_wifi_settings);
-    auto *style_panel = card(clock_settings, 24, 86, 580, 316);
-    text(style_panel, tr("时钟风格", "Clock style"), 24, 18, 530, body);
+    auto *clock_page = sections[1];
+    text(clock_page, tr("时钟风格", "Clock style"), 0, 3, 700, body);
+    auto *style_panel = card(clock_page, 0, 52, 400, 254);
     for (size_t i = 0; i < clock_ui_style_count(); ++i) {
         const auto &info = clock_ui_style_info(i);
-        auto *choice = button(style_panel, localized ? info.name_cn : info.name_en, 24, 64 + int(i) * 80, 532, 64, nullptr);
+        auto *choice = button(style_panel, localized ? info.name_cn : info.name_en, 18, 18 + int(i) * 76, 364, 58, nullptr);
         lv_obj_add_event_cb(choice, choose_clock_style, LV_EVENT_CLICKED, reinterpret_cast<void *>(i));
         clock_choices.push_back(choice);
     }
-    auto *clock_details = card(clock_settings, 628, 86, 628, 316);
-    text(clock_details, tr("自动记住你的选择", "Your selection is remembered"), 26, 28, 574, body);
-    auto *clock_help = text(clock_details, tr("风格即时生效，重启后保留。\n\n联网后自动校时，使用 UTC+8。\n\n首次校时前显示等待提示。\n\n辉光管单击触发世界线变动。", "Styles apply immediately and survive restarts.\n\nNetwork time uses UTC+8.\n\nThe clock waits for its first time sync.\n\nTap Nixie for a worldline shift."), 26, 86, 574, small, muted);
-    lv_label_set_long_mode(clock_help, LV_LABEL_LONG_WRAP);
-    clock_choice_note = text(clock_settings, tr("已选择并保存当前风格", "Current style selected"), 28, 418, 1220, small, muted);
+    auto *clock_details = card(clock_page, 416, 52, 548, 254);
+    auto *help = text(clock_details, tr("风格即时生效，重启后保留。\n\n联网后自动校时（UTC+8）。\n\n辉光管单击触发世界线变动。", "Styles apply immediately and survive restarts.\n\nNetwork time uses UTC+8.\n\nTap Nixie for a worldline shift."), 24, 24, 500, small, muted);
+    lv_label_set_long_mode(help, LV_LABEL_LONG_WRAP);
+    lv_obj_set_height(help, 212);
+    clock_choice_note = text(clock_page, tr("已保存当前风格", "Current style saved"), 0, 314, 964, small, muted);
     update_clock_choices(confirmed_style);
 
-    password_screen = app_theme::screen(small);
+    auto *usb_page = sections[2];
+    text(usb_page, tr("USB 文件", "USB files"), 0, 3, 700, body);
+    auto *storage_panel = card(usb_page, 0, 52, 964, 254);
+    text(storage_panel, tr("管理内存卡中的文件", "Manage SD card files"), 24, 24, 590, body);
+    auto *storage_help = text(storage_panel, tr("进入后将停止音乐播放，由电脑独占读写内存卡。\n复制完成后请先在电脑安全弹出，再退出此模式。", "Music stops while your computer owns the SD card.\nSafely eject it on the computer before exiting this mode."), 24, 82, 900, small, muted);
+    lv_label_set_long_mode(storage_help, LV_LABEL_LONG_WRAP);
+    lv_obj_set_height(storage_help, 78);
+    usb_button = button(storage_panel, tr("USB 文件模式", "USB files"), 660, 18, 280, 52, usb_mode, true);
+    storage_note = text(storage_panel, "", 24, 190, 916, small, muted);
+    storage_timer = lv_timer_create(storage_status, 500, nullptr);
+    lv_timer_pause(storage_timer);
+
+    password_screen = monochrome::screen(small);
     button(password_screen, tr("取消", "Cancel"), 24, 14, 120, 46, cancel_password);
     auto *password_heading = text(password_screen, "", 170, 20, 1060, body);
     lv_obj_set_user_data(password_screen, password_heading);
-    password_error = text(password_screen, "", 32, 66, 1190, small, 0xE4BC7A);
+    password_error = text(password_screen, "", 32, 66, 1190, small, foreground);
     password_area = lv_textarea_create(password_screen);
     lv_obj_set_pos(password_area, 32, 99); lv_obj_set_size(password_area, 998, 54);
     lv_textarea_set_one_line(password_area, true);
@@ -294,27 +362,36 @@ lv_obj_t *settings_app_create(const AppServices &services) {
     lv_textarea_set_password_show_time(password_area, 0);
     lv_textarea_set_placeholder_text(password_area, tr("输入 Wi-Fi 密码", "Enter Wi-Fi password"));
     lv_obj_set_style_text_font(password_area, body, 0);
+    lv_obj_set_style_outline_width(password_area, 0, LV_STATE_FOCUSED);
     lv_obj_set_style_bg_color(password_area, lv_color_hex(panel), 0);
     lv_obj_set_style_text_color(password_area, lv_color_hex(foreground), 0);
     lv_obj_set_style_border_color(password_area, lv_color_hex(accent), LV_STATE_FOCUSED);
+    lv_obj_set_style_bg_color(password_area, lv_color_hex(foreground), LV_PART_CURSOR);
     show_password = lv_checkbox_create(password_screen);
     lv_obj_set_pos(show_password, 1060, 113);
     lv_checkbox_set_text(show_password, tr("显示密码", "Show"));
     lv_obj_set_style_text_font(show_password, small, 0);
+    lv_obj_set_style_bg_color(show_password, lv_color_hex(control), LV_PART_INDICATOR);
+    const lv_style_selector_t checked = lv_style_selector_t(LV_PART_INDICATOR) | LV_STATE_CHECKED;
+    lv_obj_set_style_bg_color(show_password, lv_color_hex(accent), checked);
+    lv_obj_set_style_text_color(show_password, lv_color_hex(background), checked);
+    lv_obj_set_style_border_color(show_password, lv_color_hex(border), LV_PART_INDICATOR);
     lv_obj_add_event_cb(show_password, toggle_password, LV_EVENT_VALUE_CHANGED, nullptr);
     keyboard = lv_keyboard_create(password_screen);
     lv_obj_set_pos(keyboard, 24, 170); lv_obj_set_size(keyboard, 1232, 266);
     lv_keyboard_set_textarea(keyboard, password_area);
     lv_obj_set_style_bg_color(keyboard, lv_color_hex(background), 0);
-    lv_obj_set_style_bg_color(keyboard, lv_color_hex(0x223941), LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(keyboard, lv_color_hex(control), LV_PART_ITEMS);
     lv_obj_set_style_text_color(keyboard, lv_color_hex(foreground), LV_PART_ITEMS);
     lv_obj_set_style_text_font(keyboard, body, LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(keyboard, lv_color_hex(accent), LV_PART_ITEMS | LV_STATE_PRESSED);
-    lv_obj_set_style_text_color(keyboard, lv_color_hex(background), LV_PART_ITEMS | LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(keyboard, lv_color_hex(accent), lv_style_selector_t(LV_PART_ITEMS) | LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(keyboard, lv_color_hex(background), lv_style_selector_t(LV_PART_ITEMS) | LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(keyboard, lv_color_hex(accent), lv_style_selector_t(LV_PART_ITEMS) | LV_STATE_CHECKED);
+    lv_obj_set_style_text_color(keyboard, lv_color_hex(background), lv_style_selector_t(LV_PART_ITEMS) | LV_STATE_CHECKED);
     lv_obj_add_event_cb(keyboard, keyboard_event, LV_EVENT_ALL, nullptr);
 
-    LV_ASSERT(app_manager_bind_page("settings", clock_settings));
     LV_ASSERT(app_manager_bind_page("settings", password_screen, false));
+    show_section(Section::Wifi, false);
     settings_app_update_wifi(wifi);
     return settings_screen;
 }
@@ -323,7 +400,7 @@ void settings_app_enter() {
     if (lv_screen_active() != settings_screen) return;
     lv_timer_resume(storage_timer);
     storage_status(nullptr);
-    if (wifi.available && !wifi.connecting && !wifi.scanning) scan(nullptr);
+    if (section == Section::Wifi && wifi.available && !wifi.connecting && !wifi.scanning) scan(nullptr);
 }
 
 void settings_app_leave() { if (storage_timer) lv_timer_pause(storage_timer); }
@@ -338,6 +415,8 @@ void settings_app_update_wifi(const AppWifiState &state) {
             wifi.available ? "Choose a Wi-Fi network in Settings" : "Wi-Fi unavailable";
     }
     lv_label_set_text(settings_status, message.c_str());
+    const std::string ip = "IP: " + (wifi.connected && !wifi.ip.empty() ? wifi.ip : "--");
+    lv_label_set_text(ip_address, ip.c_str());
     enable(scan_button, wifi.available && !wifi.scanning && !wifi.connecting);
     lv_label_set_text(scan_note, wifi.scanning ? tr("正在搜寻附近网络…", "Searching for networks...") :
         tr("连接成功后会记住网络，下次开机自动连接", "Successful connections are saved for the next startup."));

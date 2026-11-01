@@ -6,4 +6,5 @@
 /.venv/
 /simulator/build/
 **/__pycache__/
+/tools/icon_assets/node_modules/
 /sdcard/wifi.json

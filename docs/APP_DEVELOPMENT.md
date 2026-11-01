@@ -19,9 +19,9 @@ flowchart TD
 | 文件 | 责任 |
 | --- | --- |
 | `common/app_manager.h/.cpp` | 根据稳定 ID 打开应用，缓存首次创建的 screen，绑定子页面，统一长按返回 |
-| `common/apps/app_registry.cpp` | 名称、图标文字、说明、工厂及生命周期回调；适配各应用所需服务 |
+| `common/apps/app_registry.cpp` | 名称、IconPark图标、说明、工厂及生命周期回调；适配各应用所需服务 |
 | `common/app_services.h` | Wi-Fi 命令、音乐命令／快照、时钟配置及启动资源引用 |
-| `common/app_theme.h` | 深色／绿色主题色及文字、屏幕、卡片组件 |
+| `common/monochrome_theme.h`、`app_icons.*` | 首页与设置的黑白灰主题、IconPark掩码图标；原 `app_theme.h` 继续用于音乐与时钟 |
 | `common/app_ui.cpp` | 启动器、电量及网络摘要；不再包含设置业务 |
 | `common/apps/settings_app.cpp` | Wi-Fi、密码键盘、时钟风格和 USB 文件模式 |
 | `common/lyrics_ui.cpp`、`music_ui.cpp`、`clock_ui.cpp` | 各自界面与显示状态；音乐解码等后台任务仍在 `main/` |
@@ -40,16 +40,16 @@ flowchart TD
 
 ## 新增一个应用
 
-1. 在 `common/apps/` 创建 `example_app.h/.cpp`，提供工厂及进入／离开接口。复用 `app_theme` 和现有字体，避免每个应用重复加载字体。
+1. 在 `common/apps/` 创建 `example_app.h/.cpp`，提供工厂及进入／离开接口。复用 `monochrome` 和现有字体，避免每个应用重复加载字体。
 2. 在 `apps/app_registry.cpp` 添加一项定义，在适配工厂里注入需要的服务。`available` 可选，用于资源或能力未就绪时禁用入口；当前首页只在启动时计算禁用状态，打开时管理器再次检查。
-3. 在 `main/CMakeLists.txt` 的 `SRCS` 加入源文件。首页会按登记顺序自动增加卡片，超过四个可横向滑动。
+3. 在 `main/CMakeLists.txt` 的 `SRCS` 加入源文件。首页会按登记顺序自动增加卡片，四列网格自动换行，更多应用向下滚动。
 4. 运行 `scripts\build.cmd`。本项目不执行仿真或自动界面测试；用户授权烧录后手动验收进入、长按返回、再次进入、后台任务及 USB 文件模式。
 
 下面是界面模块的最小实现示例，头文件声明对应的三个函数即可：
 
 ```cpp
 #include "example_app.h"
-#include "app_theme.h"
+#include "monochrome_theme.h"
 #include "lyrics_ui.h"
 
 namespace {
@@ -63,8 +63,8 @@ void update(lv_timer_t *) {
 lv_obj_t *example_app_create() {
     auto *font = lyrics_ui_body_font();
     if (!font) font = LV_FONT_DEFAULT;
-    root = app_theme::screen(font);
-    app_theme::text(root, "Example", 32, 24, 600, font);
+    root = monochrome::screen(font);
+    monochrome::text(root, "Example", 32, 24, 600, font);
     timer = lv_timer_create(update, 200, nullptr);
     lv_timer_pause(timer);
     return root;
@@ -76,10 +76,12 @@ void example_app_leave() { lv_timer_pause(timer); }
 注册项：
 
 ```cpp
-{"example", "示例", "Example", "新", "E", "新应用", "New application",
+{"example", "示例", "Example", AppIcon::Settings, "新应用", "New application",
     example_app_create, example_app_enter, example_app_leave},
 ```
 
 现有 SD 字体未必包含新标题中的汉字；确认字库覆盖后再使用。应用需要 SD 读写时，使用 `storage_acquire()`／`storage_release()`，覆盖打开文件到关闭文件的整个区间。USB 模式下获取租约会失败，应显示不可用，禁止绕过租约直接读卡。字体及辉光管素材继续沿用启动加载到 PSRAM 的方式，本轮未更改资源格式。
 
 时钟设置通过装配层更新时钟配置：未打开时钟时只保存待用风格；已经创建时才更新界面。保存失败会恢复已确认风格，避免按需创建后丢失设置。
+
+图标以 `AppIcon` 枚举登记，首页不再使用单字图标或卡片说明。现有图标与重建方式见 [IconPark素材](../assets/icons/iconpark/README.md)。增加图标时在 `tools/build_ui_icons.mjs` 登记上游导出名和尺寸、更新 `app_icons.h` 枚举并运行构建工具；提交SVG、许可证及生成掩码，无需在板端增加SVG渲染器。

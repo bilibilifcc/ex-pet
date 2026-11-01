@@ -8,7 +8,6 @@
 #ifdef LYRICS_ALBUM_COVER
 // 共享 LVGL 9.4/9.5 图像缓存接口；升级时需核对头文件路径。
 #include "src/misc/cache/instance/lv_image_cache.h"
-#include "album_palette.h"
 #endif
 
 static lv_obj_t *title_label, *artist_label, *time_label, *playback_badge;
@@ -66,11 +65,13 @@ static constexpr int card_width = 360, lyric_x = 426, lyric_width = 798;
 #ifdef LYRICS_ALBUM_COVER
 static lv_obj_t *artwork_image, *background_image, *song_card;
 static const lv_image_dsc_t *previous_cover, *previous_background;
-static uint32_t theme_accent = 0xACF1CA, theme_pending = 0x59766B;
+static uint32_t theme_accent = 0xF2F2F2, theme_pending = 0x666666;
 
 void lyrics_ui_set_artwork(const lv_image_dsc_t *cover, const lv_image_dsc_t *background, uint32_t accent, uint32_t dominant) {
-    theme_accent = background ? accent : 0xACF1CA;
-    theme_pending = background ? blend_rgb(accent, 0x50685e, 0.55) : 0x59766B;
+    // 专辑封面保留原图；外部传入的彩色主题不改变灰阶界面。
+    (void)accent; (void)dominant;
+    theme_accent = 0xF2F2F2;
+    theme_pending = 0x666666;
     lv_image_set_src(artwork_image, cover);
     lv_image_set_src(background_image, background);
     lv_image_set_pivot(background_image, 0, 0);
@@ -80,20 +81,20 @@ void lyrics_ui_set_artwork(const lv_image_dsc_t *cover, const lv_image_dsc_t *ba
     previous_cover = cover; previous_background = background;
     if (cover) lv_obj_remove_flag(artwork_image, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(artwork_image, LV_OBJ_FLAG_HIDDEN);
-    if (background) lv_obj_remove_flag(background_image, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(background_image, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_style_bg_opa(song_card, background ? 180 : LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(song_card, lv_color_hex(background ? blend_rgb(dominant, 0x14252c, 0.18) : 0x1A2C34), 0);
-    lv_obj_set_style_bg_grad_color(song_card, lv_color_hex(background ? blend_rgb(dominant, 0x1b3035, 0.22) : 0x25473F), 0);
+    // 继续持有、替换和释放背景资源，保持原协议及缓存所有权；不绘制彩色模糊背景。
+    lv_obj_add_flag(background_image, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_bg_opa(song_card, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(song_card, lv_color_hex(0x181818), 0);
+    lv_obj_set_style_bg_grad_color(song_card, lv_color_hex(0x181818), 0);
     for (int row : {0, 1, 3, 4}) {
-        uint32_t color = row == 1 || row == 3 ? (background ? 0xBDD0C8 : 0x8FAAA2) : (background ? 0x8DA69C : 0x526D66);
+        uint32_t color = row == 1 || row == 3 ? 0x999999 : 0x555555;
         lv_obj_set_style_text_color(lyric_labels[row], lv_color_hex(color), 0);
     }
     lv_obj_set_style_text_color(lyric_labels[2], lv_color_hex(current_segments.empty() ? theme_accent : theme_pending), 0);
     lv_obj_set_style_text_color(highlight_label, lv_color_hex(theme_accent), 0);
     lv_obj_set_style_text_color(playback_badge, lv_color_hex(theme_accent), 0);
     lv_obj_set_style_bg_color(progress, lv_color_hex(theme_accent), LV_PART_INDICATOR);
-    lv_obj_set_style_text_color(time_label, lv_color_hex(background ? 0xB4C9BF : 0x8FAAA2), 0);
+    lv_obj_set_style_text_color(time_label, lv_color_hex(0x999999), 0);
     if (lyrics_root) lv_obj_invalidate(lyrics_root);
 }
 #endif
@@ -157,8 +158,8 @@ static void configure_current(const std::string &text, const std::vector<LyricWo
     // 分段正文与整行不一致时保留整行显示，避免把错误位置当作逐字时间轴。
     if (prefix != text) current_segments.clear();
     bool timed = !current_segments.empty();
-    uint32_t pending_color = 0x59766B;
-    uint32_t accent_color = 0xACF1CA;
+    uint32_t pending_color = 0x666666;
+    uint32_t accent_color = 0xF2F2F2;
 #ifdef LYRICS_ALBUM_COVER
     pending_color = theme_pending;
     accent_color = theme_accent;
@@ -314,9 +315,9 @@ bool lyrics_ui_create(const void *regular, size_t regular_size, const void *medi
     const_cast<lv_font_t *>(font_small)->fallback = LV_FONT_DEFAULT;
     const_cast<lv_font_t *>(font_body)->fallback = LV_FONT_DEFAULT;
     const_cast<lv_font_t *>(font_lyric)->fallback = LV_FONT_DEFAULT;
-    lv_obj_set_style_bg_color(root, lv_color_hex(0x101A21), 0);
+    lv_obj_set_style_bg_color(root, lv_color_hex(0x090909), 0);
     lv_obj_set_style_text_font(root, font_small, 0);
-    lv_obj_set_style_text_color(root, lv_color_hex(0xD9E7E2), 0);
+    lv_obj_set_style_text_color(root, lv_color_hex(0xEAEAEA), 0);
     lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);
 #ifdef LYRICS_ALBUM_COVER
     background_image = lv_image_create(root);
@@ -325,8 +326,8 @@ bool lyrics_ui_create(const void *regular, size_t regular_size, const void *medi
 #endif
     auto card = lv_obj_create(root);
     lv_obj_set_pos(card, 24, 32); lv_obj_set_size(card, card_width, 388);
-    lv_obj_set_style_bg_color(card, lv_color_hex(0x1A2C34), 0);
-    lv_obj_set_style_bg_grad_color(card, lv_color_hex(0x25473F), 0);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0x181818), 0);
+    lv_obj_set_style_bg_grad_color(card, lv_color_hex(0x181818), 0);
     lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_radius(card, 20, 0); lv_obj_set_style_border_width(card, 0, 0);
     lv_obj_set_style_pad_all(card, 22, 0); lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
@@ -335,29 +336,29 @@ bool lyrics_ui_create(const void *regular, size_t regular_size, const void *medi
     auto frame = lv_obj_create(card);
     lv_obj_remove_style_all(frame);
     lv_obj_set_pos(frame, 0, 0); lv_obj_set_size(frame, 216, 216);
-    lv_obj_set_style_bg_color(frame, lv_color_hex(0x29433F), 0);
+    lv_obj_set_style_bg_color(frame, lv_color_hex(0x242424), 0);
     lv_obj_set_style_bg_opa(frame, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(frame, 14, 0);
     lv_obj_set_style_clip_corner(frame, true, 0);
     lv_obj_remove_flag(frame, LV_OBJ_FLAG_SCROLLABLE);
-    auto placeholder = label(frame, "暂无封面", 0, 0, 216, font_body, 0x8FAAA2);
+    auto placeholder = label(frame, "暂无封面", 0, 0, 216, font_body, 0x999999);
     lv_obj_set_style_text_align(placeholder, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(placeholder);
     artwork_image = lv_image_create(frame);
     lv_obj_set_pos(artwork_image, 0, 0);
     lv_obj_add_flag(artwork_image, LV_OBJ_FLAG_HIDDEN);
-    title_label = label(card, "等待音乐播放", 0, 230, 216, font_title, 0xF1F8F3);
+    title_label = label(card, "等待音乐播放", 0, 230, 216, font_title, 0xF2F2F2);
     lv_obj_set_height(title_label, font_title->line_height + 4);
-    artist_label = label(card, "", 0, 278, 216, font_small, 0xC1D9D1);
+    artist_label = label(card, "", 0, 278, 216, font_small, 0xAAAAAA);
     lv_obj_set_height(artist_label, font_small->line_height + 2);
     scroll_long_text(artist_label);
-    playback_badge = label(card, "等待播放", 0, 318, 120, font_small, 0x78EDB8);
+    playback_badge = label(card, "等待播放", 0, 318, 120, font_small, 0xF2F2F2);
 #else
-    title_label = label(card, "等待音乐播放", 0, 70, 312, font_title, 0xF1F8F3);
+    title_label = label(card, "等待音乐播放", 0, 70, 312, font_title, 0xF2F2F2);
     lv_obj_set_height(title_label, font_title->line_height * 2 + 6);
     lv_label_set_long_mode(title_label, LV_LABEL_LONG_DOT);
-    artist_label = label(card, "", 0, 190, 312, font_small, 0xC1D9D1);
-    playback_badge = label(card, "等待播放", 0, 300, 120, font_small, 0x78EDB8);
+    artist_label = label(card, "", 0, 190, 312, font_small, 0xAAAAAA);
+    playback_badge = label(card, "等待播放", 0, 300, 120, font_small, 0xF2F2F2);
 #endif
     const int row_centers[] = {94, 158, 222, 286, 350};
     for (int i = 0; i < 5; ++i) {
@@ -375,14 +376,14 @@ bool lyrics_ui_create(const void *regular, size_t regular_size, const void *medi
             x = 0; y = 2;
         }
         lyric_labels[i] = label(parent, i == 2 ? "让音乐与文字相遇" : "", x, y, lyric_width,
-            font, i == 2 ? 0xACF1CA : i == 1 || i == 3 ? 0x8FAAA2 : 0x526D66);
+            font, i == 2 ? 0xF2F2F2 : i == 1 || i == 3 ? 0x999999 : 0x555555);
         lv_obj_set_height(lyric_labels[i], height);
         lv_label_set_long_mode(lyric_labels[i], LV_LABEL_LONG_DOT);
 #ifdef LYRICS_ALBUM_COVER
         if (i != 2) scroll_long_text(lyric_labels[i]);
 #endif
 #ifdef LYRICS_BILINGUAL
-        translation_labels[i] = label(root, "", lyric_x, 0, lyric_width, font_small, i == 2 ? 0xD3E1DC : 0x8FAAA2);
+        translation_labels[i] = label(root, "", lyric_x, 0, lyric_width, font_small, i == 2 ? 0xCCCCCC : 0x999999);
         lv_obj_set_height(translation_labels[i], font_small->line_height + 4);
         scroll_long_text(translation_labels[i]);
         lv_obj_add_flag(translation_labels[i], LV_OBJ_FLAG_HIDDEN);
@@ -394,12 +395,12 @@ bool lyrics_ui_create(const void *regular, size_t regular_size, const void *medi
     lv_obj_set_size(highlight_clip, 0, font_lyric->line_height + 4);
     lv_obj_remove_flag(highlight_clip, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(highlight_clip, LV_OBJ_FLAG_HIDDEN);
-    highlight_label = label(highlight_clip, "", 0, 2, lyric_width, font_lyric, 0xACF1CA);
+    highlight_label = label(highlight_clip, "", 0, 2, lyric_width, font_lyric, 0xF2F2F2);
     lv_label_set_long_mode(highlight_label, LV_LABEL_LONG_CLIP);
     progress = lv_bar_create(root); lv_obj_set_pos(progress, lyric_x, 402); lv_obj_set_size(progress, lyric_width - 182, 5);
-    lv_obj_set_style_bg_color(progress, lv_color_hex(0x2D4140), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(progress, lv_color_hex(0x82E4B0), LV_PART_INDICATOR);
-    time_label = label(root, "00:00  /  00:00", 1060, 389, 170, font_small, 0x8FAAA2);
+    lv_obj_set_style_bg_color(progress, lv_color_hex(0x333333), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(progress, lv_color_hex(0xF2F2F2), LV_PART_INDICATOR);
+    time_label = label(root, "00:00  /  00:00", 1060, 389, 170, font_small, 0x999999);
     lv_timer_create(render_playback, 20, nullptr);
     return true;
 }

@@ -1,12 +1,13 @@
 #pragma once
 #include <lvgl.h>
 #include <cstddef>
+#include "app_icons.h"
 
 // 描述对象及字符串必须保持到重启；所有调用均须持有 LVGL 锁。
 struct AppDefinition {
     const char *id;
     const char *name_cn, *name_en;
-    const char *icon_cn, *icon_en;
+    AppIcon icon;
     const char *description_cn, *description_en;
     lv_obj_t *(*create)(); // 首次打开创建；返回常驻的顶层 screen
     void (*enter)() = nullptr;

@@ -4,7 +4,7 @@ idf_component_register(
         "storage.c" "usb_msc.c" "transport.cpp" "artwork_transfer.cpp"
         "music_player.cpp" "music_audio.cpp" "music_spectrum.cpp" "music_transfer.cpp" "axs15260_6_2in_lcd.c"
         "../common/lyrics_ui.cpp" "../common/clock_ui.cpp" "../common/music_ui.cpp"
-        "../common/app_ui.cpp" "../common/app_manager.cpp"
+        "../common/app_ui.cpp" "../common/app_manager.cpp" "../common/app_icons.cpp"
         "../common/apps/app_registry.cpp" "../common/apps/settings_app.cpp"
     INCLUDE_DIRS "." "../common"
     REQUIRES esp_lcd esp_lcd_axs15260 esp_lvgl_port lvgl json fatfs sdmmc
