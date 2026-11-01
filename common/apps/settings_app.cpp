@@ -6,6 +6,7 @@
 #include "lyrics_ui.h"
 #include "wifi_settings.h"
 #include <cstdio>
+#include <algorithm>
 
 namespace {
 using namespace monochrome;
@@ -15,9 +16,9 @@ lv_obj_t *settings_status, *network_list, *scan_button, *scan_note;
 lv_obj_t *selection_title, *selection_note, *connect_button, *password_area, *keyboard, *password_error;
 lv_obj_t *show_password;
 lv_obj_t *clock_choice_note, *ip_address;
-enum class Section { Wifi, Clock, Storage };
+enum class Section { Wifi, Clock, Storage, Display };
 Section section = Section::Wifi;
-lv_obj_t *sections[3], *side_rows[3], *side_icons[3], *side_labels[3];
+lv_obj_t *sections[4], *side_rows[4], *side_icons[4], *side_labels[4];
 lv_obj_t *storage_note;
 lv_obj_t *usb_button;
 bool usb_requested;
@@ -29,6 +30,12 @@ const lv_font_t *small, *body;
 bool localized;
 AppWifiActions actions;
 MusicActions music_actions;
+DisplayPowerActions display_actions;
+DisplayPowerSettings display_settings;
+lv_obj_t *brightness_slider, *brightness_caption, *dim_choice, *off_choice, *display_note;
+bool brightness_dragging, refreshing_display;
+constexpr uint32_t dim_times[] = {0, 30, 60, 180};
+constexpr uint32_t off_times[] = {0, 60, 180, 300, 600};
 AppWifiState wifi;
 AppWifiNetwork selected;
 uint32_t list_revision = UINT32_MAX;
@@ -130,9 +137,62 @@ void usb_mode(lv_event_t *) {
         }
     }, LV_EVENT_CLICKED, dialog);
 }
+void display_status() {
+    if (section != Section::Display || !display_actions.snapshot) return;
+    DisplayPowerState state;
+    if (!display_actions.snapshot(state)) return;
+    enable(brightness_slider, state.ready); enable(dim_choice, state.ready); enable(off_choice, state.ready);
+    lv_label_set_text(display_note, state.ready ? state.message.c_str() : tr("亮度控制尚未就绪", "Display control is unavailable"));
+    if (!state.ready || brightness_dragging) return;
+    refreshing_display = true;
+    display_settings = state.settings;
+    lv_slider_set_value(brightness_slider, display_settings.brightness, LV_ANIM_OFF);
+    char caption[24]; snprintf(caption, sizeof(caption), "%u%%", unsigned(display_settings.brightness));
+    lv_label_set_text(brightness_caption, caption);
+    for (unsigned i = 0; i < 4; ++i) if (dim_times[i] == display_settings.dim_seconds && lv_dropdown_get_selected(dim_choice) != i) lv_dropdown_set_selected(dim_choice, i);
+    for (unsigned i = 0; i < 5; ++i) if (off_times[i] == display_settings.off_seconds && lv_dropdown_get_selected(off_choice) != i) lv_dropdown_set_selected(off_choice, i);
+    refreshing_display = false;
+}
+void settings_tick(lv_timer_t *) { storage_status(nullptr); display_status(); }
+void display_changed(lv_event_t *event) {
+    if (refreshing_display) return;
+    auto code = lv_event_get_code(event);
+    if (code == LV_EVENT_PRESSED) { brightness_dragging = true; return; }
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) brightness_dragging = false;
+    else if (code != LV_EVENT_VALUE_CHANGED) return;
+    display_settings.brightness = lv_slider_get_value(brightness_slider);
+    display_settings.dim_seconds = dim_times[std::min<unsigned>(lv_dropdown_get_selected(dim_choice), 3)];
+    display_settings.off_seconds = off_times[std::min<unsigned>(lv_dropdown_get_selected(off_choice), 4)];
+    char caption[24]; snprintf(caption, sizeof(caption), "%u%%", unsigned(display_settings.brightness));
+    lv_label_set_text(brightness_caption, caption);
+    bool queued = display_actions.configure && display_actions.configure(display_settings);
+    lv_label_set_text(display_note, queued ? tr("正在保存…", "Saving...") : tr("设置未生效，请稍后重试", "Please try again"));
+}
+lv_obj_t *display_dropdown(lv_obj_t *parent, const char *options, int x, int y) {
+    auto *dropdown = lv_dropdown_create(parent);
+    lv_obj_set_pos(dropdown, x, y); lv_obj_set_size(dropdown, 210, 48);
+    lv_dropdown_set_options(dropdown, options);
+    lv_obj_set_style_bg_color(dropdown, lv_color_hex(control), 0);
+    lv_obj_set_style_bg_color(dropdown, lv_color_hex(0x404040), LV_STATE_PRESSED);
+    lv_obj_set_style_outline_width(dropdown, 0, LV_STATE_FOCUSED);
+    lv_obj_set_style_text_color(dropdown, lv_color_hex(foreground), 0);
+    lv_obj_set_style_text_font(dropdown, small, 0);
+    lv_obj_set_style_border_color(dropdown, lv_color_hex(border), 0);
+    auto *list = lv_dropdown_get_list(dropdown);
+    lv_obj_set_style_bg_color(list, lv_color_hex(panel), 0);
+    lv_obj_set_style_text_color(list, lv_color_hex(foreground), 0);
+    lv_obj_set_style_text_font(list, small, 0);
+    lv_obj_set_style_bg_color(list, lv_color_hex(control), lv_style_selector_t(LV_PART_SELECTED) | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(list, lv_color_hex(control), lv_style_selector_t(LV_PART_SELECTED) | LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(list, lv_color_hex(foreground), lv_style_selector_t(LV_PART_SELECTED) | LV_STATE_CHECKED);
+    lv_obj_set_style_text_color(list, lv_color_hex(foreground), lv_style_selector_t(LV_PART_SELECTED) | LV_STATE_PRESSED);
+    scrollbar(list);
+    lv_obj_add_event_cb(dropdown, display_changed, LV_EVENT_VALUE_CHANGED, nullptr);
+    return dropdown;
+}
 void show_section(Section next, bool request_scan = true) {
     section = next;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         const bool current = i == int(section);
         if (current) lv_obj_remove_flag(sections[i], LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(sections[i], LV_OBJ_FLAG_HIDDEN);
@@ -142,6 +202,7 @@ void show_section(Section next, bool request_scan = true) {
         lv_obj_set_style_image_recolor(side_icons[i], lv_color_hex(current ? background : foreground), 0);
     }
     if (section == Section::Storage) storage_status(nullptr);
+    if (section == Section::Display) display_status();
     if (request_scan && section == Section::Wifi && wifi.available && !wifi.connecting && !wifi.scanning) scan(nullptr);
 }
 void choose_section(lv_event_t *event) {
@@ -267,6 +328,7 @@ void connect_selected(lv_event_t *) {
 lv_obj_t *settings_app_create(const AppServices &services) {
     if (settings_screen) return settings_screen;
     music_actions = services.music;
+    display_actions = services.display;
     actions = services.wifi;
     clock_config = services.clock;
     confirmed_style = clock_config.initial;
@@ -278,10 +340,10 @@ lv_obj_t *settings_app_create(const AppServices &services) {
     text(settings_screen, tr("设置", "Settings"), 32, 22, 700, lyrics_ui_title_font() ? lyrics_ui_title_font() : body);
     auto *sidebar = card(settings_screen, 24, 82, 240, 342);
     lv_obj_set_style_border_width(sidebar, 0, 0);
-    const char *names_cn[] = {"Wi-Fi 设置", "时钟风格", "USB 文件"};
-    const char *names_en[] = {"Wi-Fi", "Clock style", "USB files"};
-    const AppIcon icons[] = {AppIcon::Wifi, AppIcon::Clock, AppIcon::Usb};
-    for (int i = 0; i < 3; ++i) {
+    const char *names_cn[] = {"Wi-Fi 设置", "时钟风格", "USB 文件", "显示与省电"};
+    const char *names_en[] = {"Wi-Fi", "Clock style", "USB files", "Display"};
+    const AppIcon icons[] = {AppIcon::Wifi, AppIcon::Clock, AppIcon::Usb, AppIcon::Settings};
+    for (int i = 0; i < 4; ++i) {
         auto *row = lv_button_create(sidebar);
         side_rows[i] = row;
         lv_obj_set_pos(row, 12, 14 + i * 78); lv_obj_set_size(row, 216, 64);
@@ -346,8 +408,30 @@ lv_obj_t *settings_app_create(const AppServices &services) {
     lv_obj_set_height(storage_help, 78);
     usb_button = button(storage_panel, tr("USB 文件模式", "USB files"), 660, 18, 280, 52, usb_mode, true);
     storage_note = text(storage_panel, "", 24, 190, 916, small, muted);
-    storage_timer = lv_timer_create(storage_status, 500, nullptr);
+    storage_timer = lv_timer_create(settings_tick, 500, nullptr);
     lv_timer_pause(storage_timer);
+
+    auto *display_page = sections[3];
+    text(display_page, tr("显示与省电", "Display"), 0, 3, 700, body);
+    auto *display_panel = card(display_page, 0, 52, 964, 254);
+    text(display_panel, tr("屏幕亮度", "Brightness"), 24, 18, 300, body);
+    brightness_caption = text(display_panel, "100%", 802, 20, 132, small);
+    lv_obj_set_style_text_align(brightness_caption, LV_TEXT_ALIGN_RIGHT, 0);
+    brightness_slider = lv_slider_create(display_panel);
+    lv_obj_set_pos(brightness_slider, 34, 78); lv_obj_set_size(brightness_slider, 890, 8);
+    lv_slider_set_range(brightness_slider, 10, 100);
+    lv_obj_set_style_bg_color(brightness_slider, lv_color_hex(control), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(brightness_slider, lv_color_hex(accent), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(brightness_slider, lv_color_hex(accent), LV_PART_KNOB);
+    lv_obj_add_event_cb(brightness_slider, display_changed, LV_EVENT_ALL, nullptr);
+    text(display_panel, tr("无操作后降低亮度", "Dim after inactivity"), 24, 126, 370, small);
+    dim_choice = display_dropdown(display_panel, tr("关闭\n30秒\n1分钟\n3分钟", "Never\n30 seconds\n1 minute\n3 minutes"), 426, 114);
+    text(display_panel, tr("无操作后熄背光", "Backlight off after"), 24, 196, 370, small);
+    off_choice = display_dropdown(display_panel, tr("关闭\n1分钟\n3分钟\n5分钟\n10分钟", "Never\n1 minute\n3 minutes\n5 minutes\n10 minutes"), 426, 184);
+    lv_dropdown_set_dir(off_choice, LV_DIR_TOP);
+    text(display_panel, tr("触摸恢复亮度", "Touch to wake"), 668, 196, 266, small, muted);
+    display_note = text(display_page, "", 0, 314, 964, small, muted);
+    enable(brightness_slider, false); enable(dim_choice, false); enable(off_choice, false);
 
     password_screen = monochrome::screen(small);
     button(password_screen, tr("取消", "Cancel"), 24, 14, 120, 46, cancel_password);
@@ -399,7 +483,7 @@ lv_obj_t *settings_app_create(const AppServices &services) {
 void settings_app_enter() {
     if (lv_screen_active() != settings_screen) return;
     lv_timer_resume(storage_timer);
-    storage_status(nullptr);
+    settings_tick(nullptr);
     if (section == Section::Wifi && wifi.available && !wifi.connecting && !wifi.scanning) scan(nullptr);
 }
 

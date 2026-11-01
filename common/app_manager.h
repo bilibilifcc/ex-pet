@@ -18,5 +18,6 @@ struct AppDefinition {
 bool app_manager_init(lv_obj_t *home, const AppDefinition *definitions, size_t count);
 bool app_manager_open(const char *id);
 void app_manager_home();
+void app_manager_set_display_active(bool active);
 // 多页应用的子页面须绑定所属应用；密码键盘等页面可禁用长按退出。
 bool app_manager_bind_page(const char *id, lv_obj_t *screen, bool long_press_home = true);

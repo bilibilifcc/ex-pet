@@ -7,6 +7,7 @@ struct Application { const AppDefinition *definition; lv_obj_t *root; } apps[max
 struct Page { lv_obj_t *screen; Application *app; bool long_press_home; } pages[max_pages];
 size_t app_count, page_count;
 lv_obj_t *home_screen;
+bool display_active = true;
 
 Application *find(const char *id) {
     if (id) for (size_t i = 0; i < app_count; ++i)
@@ -15,6 +16,7 @@ Application *find(const char *id) {
 }
 
 void page_event(lv_event_t *event) {
+    if (!display_active) return;
     const auto *app = static_cast<Application *>(lv_event_get_user_data(event));
     auto callback = lv_event_get_code(event) == LV_EVENT_SCREEN_LOADED ?
         app->definition->enter : app->definition->leave;
@@ -79,4 +81,15 @@ bool app_manager_open(const char *id) {
 
 void app_manager_home() {
     if (home_screen && lv_screen_active() != home_screen) lv_screen_load(home_screen);
+}
+
+void app_manager_set_display_active(bool active) {
+    if (active == display_active) return;
+    display_active = active;
+    for (size_t i = 0; i < page_count; ++i) {
+        if (pages[i].screen != lv_screen_active()) continue;
+        auto callback = active ? pages[i].app->definition->enter : pages[i].app->definition->leave;
+        if (callback) callback();
+        break;
+    }
 }

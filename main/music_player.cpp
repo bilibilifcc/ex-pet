@@ -22,10 +22,13 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <mutex>
+#include <atomic>
 #include <vector>
 
 namespace {
 MusicSpectrum analyzer;
+std::atomic<bool> spectrum_visible{false};
+bool spectrum_analyzing;
 struct Command { MusicCommand kind; int value; };
 struct Word { std::string text; uint32_t start, end; };
 struct Line { uint32_t time; std::string text, translation; std::vector<Word> words; };
@@ -281,6 +284,15 @@ bool start(int index) {
     message(""); return true;
 }
 void spectrum(const int16_t *samples, size_t count) {
+    if (!spectrum_visible.load()) {
+        if (spectrum_analyzing) {
+            spectrum_analyzing = false;
+            analyzer.reset(sample_rate);
+            std::lock_guard<std::mutex> guard(state_lock); state.spectrum.fill(0);
+        }
+        return;
+    }
+    if (!spectrum_analyzing) { analyzer.reset(sample_rate); spectrum_analyzing = true; }
     std::array<uint8_t, 32> bars{};
     const int64_t started = esp_timer_get_time();
     if (analyzer.push(samples, count, bars)) {
@@ -498,3 +510,5 @@ bool music_player_spectrum(MusicSpectrumSnapshot &snapshot) {
     snapshot.analysis_max_us = spectrum_analysis_max_us;
     return true;
 }
+
+void music_player_set_spectrum_visible(bool visible) { spectrum_visible.store(visible); }

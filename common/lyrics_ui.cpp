@@ -12,6 +12,7 @@
 
 static lv_obj_t *title_label, *artist_label, *time_label, *playback_badge;
 static lv_obj_t *lyrics_root;
+static lv_timer_t *playback_timer;
 static lv_obj_t *lyric_labels[5], *progress;
 static lv_obj_t *current_viewport, *highlight_clip, *highlight_label;
 static const lv_font_t *font_small, *font_body, *font_title, *font_lyric;
@@ -401,6 +402,12 @@ bool lyrics_ui_create(const void *regular, size_t regular_size, const void *medi
     lv_obj_set_style_bg_color(progress, lv_color_hex(0x333333), LV_PART_MAIN);
     lv_obj_set_style_bg_color(progress, lv_color_hex(0xF2F2F2), LV_PART_INDICATOR);
     time_label = label(root, "00:00  /  00:00", 1060, 389, 170, font_small, 0x999999);
-    lv_timer_create(render_playback, 20, nullptr);
+    playback_timer = lv_timer_create(render_playback, 20, nullptr);
     return true;
+}
+
+void lyrics_ui_set_active(bool active) {
+    if (!playback_timer) return;
+    if (active) { lv_timer_resume(playback_timer); render_playback(nullptr); }
+    else lv_timer_pause(playback_timer);
 }

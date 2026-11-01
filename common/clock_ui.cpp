@@ -3,6 +3,8 @@
 #include "lyrics_ui.h"
 #include <cstdio>
 #include <ctime>
+#include <sys/time.h>
+#include <algorithm>
 
 namespace {
 lv_timer_t *refresh_timer;
@@ -143,6 +145,8 @@ bool render_worldline() {
         }
         worldline_phase = WorldlinePhase::Holding;
         worldline_hold_started = lv_tick_get();
+        lv_timer_set_period(refresh_timer, 3000);
+        lv_timer_reset(refresh_timer);
     } else if (worldline_phase == WorldlinePhase::Scrambling && lv_tick_elaps(last_random_frame) >= 40) {
         last_random_frame = lv_tick_get();
         // 包括原小数点在内的全部八管都暂时显示0～9。
@@ -154,6 +158,8 @@ bool render_worldline() {
 void click_worldline(lv_event_t *) {
     if (selected != ClockStyle::Nixie || !source.nixie || worldline_phase != WorldlinePhase::Clock) return;
     worldline_phase = WorldlinePhase::Scrambling;
+    lv_timer_set_period(refresh_timer, 40);
+    lv_timer_reset(refresh_timer);
     worldline_started = lv_tick_get();
     last_random_frame = worldline_started - 40;
     render_worldline();
@@ -190,7 +196,10 @@ const Renderer &renderer() {
 void update(lv_timer_t *) {
     if (lv_screen_active() != root) return;
     if (selected == ClockStyle::Nixie && render_worldline()) return;
-    time_t now = std::time(nullptr);
+    timeval wall{};
+    gettimeofday(&wall, nullptr);
+    if (refresh_timer) lv_timer_set_period(refresh_timer, std::max(20U, 1000U - unsigned(wall.tv_usec / 1000)));
+    time_t now = wall.tv_sec;
     bool ready = source.time_ready && source.time_ready();
     if (now == last_second && ready == last_ready) return;
     last_second = now;
@@ -253,13 +262,14 @@ void clock_ui_create(const ClockUiConfig &config) {
     lv_obj_remove_flag(content, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(content, LV_OBJ_FLAG_SCROLLABLE);
     clock_ui_set_style(config.initial);
-    refresh_timer = lv_timer_create(update, 40, nullptr);
+    refresh_timer = lv_timer_create(update, 1000, nullptr);
     lv_timer_pause(refresh_timer);
 }
 
 void clock_ui_enter() {
     worldline_phase = WorldlinePhase::Clock;
     lv_timer_resume(refresh_timer);
+    lv_timer_reset(refresh_timer);
     last_second = -1;
     update(nullptr);
 }

@@ -29,4 +29,5 @@ struct MusicActions {
     bool (*request)(MusicCommand, int) = nullptr;
     bool (*snapshot)(MusicSnapshot &) = nullptr;
     bool (*spectrum)(MusicSpectrumSnapshot &) = nullptr;
+    void (*set_spectrum_visible)(bool) = nullptr;
 };

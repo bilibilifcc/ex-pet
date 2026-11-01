@@ -82,6 +82,7 @@ void rebuild_list() {
 void open_list(lv_event_t *) { rebuild_list(); visibility(shade, true); visibility(drawer, true); }
 void toggle(lv_event_t *) {
     fft = !fft; visibility(lyric_root, !fft); visibility(spectrum_root, fft);
+    if (actions.set_spectrum_visible) actions.set_spectrum_visible(fft);
     if (fft) {
         spectrum_timing_started = false;
         spectrum_tick_at = lv_tick_get();
@@ -296,6 +297,7 @@ void music_ui_create(MusicActions callbacks) {
 }
 lv_obj_t *music_ui_screen() { return screen; }
 void music_ui_enter() {
+    if (actions.set_spectrum_visible) actions.set_spectrum_visible(fft);
     lv_timer_resume(refresh_timer);
     spectrum_timing_started = false;
     spectrum_tick_at = lv_tick_get();
@@ -304,6 +306,7 @@ void music_ui_enter() {
     tick(nullptr);
 }
 void music_ui_leave() {
+    if (actions.set_spectrum_visible) actions.set_spectrum_visible(false);
     if (refresh_timer) lv_timer_pause(refresh_timer);
     if (spectrum_timer) lv_timer_pause(spectrum_timer);
 }

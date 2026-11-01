@@ -63,7 +63,7 @@ scripts\run-gui.cmd
 - [应用开发](docs/APP_DEVELOPMENT.md)：应用注册、生命周期、共用主题与新增示例。
 - [Wi-Fi 与 WebSocket](docs/NETWORK.md)：配网、连接地址、链路和故障排查。
 - [电量显示](docs/BATTERY.md)：AXP2101 采样、首页状态和板级连线。
-- [功耗优化方向](docs/POWER.md)：背光、后台工作与分阶段省电建议，尚未改动运行策略。
+- [功耗优化方向](docs/POWER.md)：亮度与自动暗屏、后台工作控制及后续省电计划。
 - [时钟应用](docs/CLOCK.md)：风格切换、自动校时、持久化与扩展架构。
 - [音乐播放器](docs/MUSIC.md)：本地播放、歌词、频谱、导入与SD卡独占切换。
 - [使用与开发指南](docs/USAGE.md)：安装、字体、烧录、同步、仿真、接线与通信协议。
