@@ -474,7 +474,7 @@ lv_obj_t *settings_app_create(const AppServices &services) {
     lv_obj_set_style_text_color(keyboard, lv_color_hex(background), lv_style_selector_t(LV_PART_ITEMS) | LV_STATE_CHECKED);
     lv_obj_add_event_cb(keyboard, keyboard_event, LV_EVENT_ALL, nullptr);
 
-    LV_ASSERT(app_manager_bind_page("settings", password_screen, false));
+    LV_ASSERT(app_manager_bind_page("settings", password_screen, true, [] { cancel_password(nullptr); }));
     show_section(Section::Wifi, false);
     settings_app_update_wifi(wifi);
     return settings_screen;
