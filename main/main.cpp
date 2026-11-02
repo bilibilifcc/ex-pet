@@ -74,7 +74,7 @@ extern "C" void app_main(void) {
     clock.random_value = esp_random;
     app_ui_create(lv_screen_active(), ready, {network_request_scan, network_request_connect}, clock,
         {music_player_request, music_player_snapshot, music_player_spectrum, music_player_set_spectrum_visible},
-        {display_power_snapshot, display_power_configure});
+        {display_power_snapshot, display_power_configure}, {battery_snapshot, battery_configure});
     lvgl_port_unlock();
     esp_err_t display_power = display_power_start(GPIO_NUM_30, app_manager_set_display_active);
     if (display_power != ESP_OK) ESP_LOGW("lyrics", "亮度控制未启动：%s", esp_err_to_name(display_power));

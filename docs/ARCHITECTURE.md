@@ -21,7 +21,7 @@
 | `common/app_ui.cpp`、`app_manager.*` | 注册表生成的应用首页、按需创建、统一导航与页面生命周期 |
 | `common/apps/`、`app_services.h`、`app_theme.h` | 内置应用注册与装配、独立设置应用、服务回调及共用主题组件 |
 | `main/network.cpp` | C5 网络初始化、扫描与连接队列、状态快照和 NVS 凭据保存 |
-| `main/battery.cpp`、`common/battery_state.h` | 复用触摸 I²C 总线读取 AXP2101，向首页右上角发布电量和充电状态 |
+| `main/battery.cpp`、`common/battery_state.h` | 复用触摸 I²C 总线读取 AXP2101；快照供电池管理页与首页使用，队列调整充电恒流档位并读回确认、保存NVS |
 | `main/clock_service.cpp`、`common/clock_ui.cpp` | SNTP 自动校时、时钟风格持久化与可扩展的渲染注册表 |
 | `main/clock_assets.cpp`、`sdcard/clocks/nixie/` | 启动时校验并加载辉光管 RGB565 包到 PSRAM，运行期不访问 SD |
 | `sdcard/wifi.example.json` | 首次配网模板；没有有效 NVS 配置时读取卡根目录 `wifi.json`，连接成功后保存 |

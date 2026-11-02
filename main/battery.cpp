@@ -6,6 +6,10 @@
 #include "esp_lvgl_port.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
+#include "nvs.h"
+#include <mutex>
+#include "esp_heap_caps.h"
 
 namespace {
 const char *TAG = "battery";
@@ -15,9 +19,48 @@ constexpr uint8_t address = 0x34;
 constexpr int timeout_ms = 100;
 i2c_master_dev_handle_t device;
 bool started;
+QueueHandle_t requests;
+std::mutex state_lock;
+BatteryState view;
+
+int charge_code(int milliamps) {
+    for (unsigned i = 0; i < sizeof(battery_charge_steps) / sizeof(int); ++i)
+        if (battery_charge_steps[i] == milliamps) return int(i) + 4;
+    return -1;
+}
+int decode_charge(uint8_t value) {
+    const int code = value & 0x1F;
+    if (code == 0) return 0;
+    if (code < 4) return -1; // 保留编码不解释为可用档位。
+    if (code <= 8) return code * 25;
+    return code <= 21 ? 200 + (code - 8) * 100 : -1;
+}
+esp_err_t save_charge(int milliamps) {
+    nvs_handle_t handle;
+    esp_err_t ret = nvs_open("tick_battery", NVS_READWRITE, &handle);
+    if (ret != ESP_OK) return ret;
+    ret = nvs_set_u16(handle, "charge_ma", uint16_t(milliamps));
+    if (ret == ESP_OK) ret = nvs_commit(handle);
+    nvs_close(handle);
+    return ret;
+}
 
 esp_err_t read(uint8_t reg, uint8_t *data, size_t size) {
     return i2c_master_transmit_receive(device, &reg, 1, data, size, timeout_ms);
+}
+
+esp_err_t apply_charge(int milliamps) {
+    const int code = charge_code(milliamps);
+    if (code < 0) return ESP_ERR_INVALID_ARG;
+    uint8_t old, actual;
+    esp_err_t ret = read(0x62, &old, 1);
+    if (ret != ESP_OK) return ret;
+    // 只修改ICC低5位；不动充电电压、输入限流、温度保护或供电轨。
+    uint8_t bytes[] = {0x62, uint8_t((old & 0xE0) | code)};
+    ret = i2c_master_transmit(device, bytes, sizeof(bytes), timeout_ms);
+    if (ret == ESP_OK) ret = read(0x62, &actual, 1);
+    if (ret == ESP_OK && actual != bytes[1]) ret = ESP_ERR_INVALID_RESPONSE;
+    return ret;
 }
 
 esp_err_t enable_bit(uint8_t reg, uint8_t bit) {
@@ -45,7 +88,7 @@ esp_err_t prepare() {
     if (ret != ESP_OK) return ret;
     if (id != 0x4A && id != 0x47) return ESP_ERR_NOT_SUPPORTED;
     // 仅使能电池检测、VBAT ADC 和电量计，保留其余位。
-    // 不改 DCDC/LDO、BATFET、充电参数、IRQ、关机阈值或电池模型。
+    // 启动不改 DCDC/LDO、BATFET、IRQ、关机阈值或电池模型；仅恢复用户保存的电流档位。
     ret = enable_bit(0x68, 1U << 0);
     if (ret == ESP_OK) ret = enable_bit(0x30, 1U << 0);
     if (ret == ESP_OK) ret = enable_bit(0x18, 1U << 3);
@@ -59,6 +102,17 @@ esp_err_t sample(BatteryState &state) {
     state.available = true;
     state.present = status[0] & (1U << 3);
     state.usb_power = (status[0] & (1U << 5)) && !(status[1] & (1U << 3));
+    state.discharging = ((status[1] >> 5) & 3) == 2;
+    state.thermal_limited = status[0] & (1U << 1);
+    state.input_limited = status[0] & 1U;
+    state.charge_stage = status[1] & 7;
+    uint8_t charge, input;
+    ret = read(0x62, &charge, 1);
+    if (ret == ESP_OK) ret = read(0x16, &input, 1);
+    if (ret != ESP_OK) return ret;
+    state.charge_milliamps = decode_charge(charge);
+    constexpr int limits[] = {100, 500, 900, 1000, 1500, 2000};
+    if ((input & 7) < 6) state.input_limit_milliamps = limits[input & 7];
     if (!state.present) return ESP_OK;
     state.charging = ((status[1] >> 5) & 3) == 1;
     state.charged = state.usb_power && (status[1] & 7) == 4;
@@ -84,32 +138,80 @@ void publish(const BatteryState &state) {
 void worker(void *) {
     bool ready = false;
     esp_err_t last_error = ESP_OK;
+    int restored = -1;
+    nvs_handle_t handle;
+    if (nvs_open("tick_battery", NVS_READONLY, &handle) == ESP_OK) {
+        uint16_t value;
+        if (nvs_get_u16(handle, "charge_ma", &value) == ESP_OK && charge_code(value) >= 0) restored = value;
+        nvs_close(handle);
+    }
+    int command = -1;
+    std::string message;
     while (true) {
         BatteryState state;
         esp_err_t ret = ready ? ESP_OK : prepare();
         if (ret == ESP_OK) {
             if (!ready) {
-                ESP_LOGI(TAG, "AXP2101 电量采样就绪，复用触摸 I2C 总线，地址=0x34");
-                // 等待电池检测和 ADC 获得首个读数。
+                ESP_LOGI(TAG, "AXP2101 电池管理就绪，地址=0x34，充电档位上限1000mA");
                 vTaskDelay(pdMS_TO_TICKS(1000));
             }
             ret = sample(state);
         }
         ready = ret == ESP_OK;
+        bool manual = command >= 0;
+        int target = manual ? command : restored;
+        if (target >= 0 && ready && state.present) {
+            ret = apply_charge(target);
+            if (ret == ESP_OK) {
+                ESP_LOGI(TAG, "充电恒流设定已读回确认：%dmA（非实测电流）", target);
+                message = manual && save_charge(target) != ESP_OK ? "档位已生效，但保存失败" : "";
+            } else message = "充电档位设置失败，请重试";
+            restored = -1; // 写失败不循环自动重试，留给用户明确操作。
+            BatteryState updated;
+            esp_err_t sampled = sample(updated);
+            ready = sampled == ESP_OK;
+            if (ready) state = updated;
+            else ret = sampled;
+        } else if (manual) message = "电池不可用，未修改充电档位";
+        command = -1;
         if (!ready) {
             state = {};
-            if (ret != last_error) ESP_LOGW(TAG, "电量读取不可用：%s", esp_err_to_name(ret));
+            if (ret != last_error) ESP_LOGW(TAG, "电池读取不可用：%s", esp_err_to_name(ret));
         }
         last_error = ret;
-        publish(state);
-        vTaskDelay(pdMS_TO_TICKS(ready ? 2000 : 10000));
+        state.message = message;
+        {
+            std::lock_guard<std::mutex> guard(state_lock);
+            state.applying = !manual && view.applying;
+            view = state;
+        }
+        publish(state); // 释放快照锁后才进入LVGL，避免锁顺序倒置。
+        xQueueReceive(requests, &command, pdMS_TO_TICKS(ready ? 2000 : 10000));
     }
 }
 } // namespace
 
 esp_err_t battery_start() {
     if (started) return ESP_ERR_INVALID_STATE;
-    if (xTaskCreate(worker, "battery", 4096, nullptr, 2, nullptr) != pdPASS) return ESP_ERR_NO_MEM;
+    requests = xQueueCreate(1, sizeof(int));
+    if (!requests) return ESP_ERR_NO_MEM;
+    if (xTaskCreateWithCaps(worker, "battery", 6144, nullptr, 2, nullptr,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        vQueueDelete(requests); requests = nullptr; return ESP_ERR_NO_MEM;
+    }
     started = true;
     return ESP_OK;
+}
+bool battery_snapshot(BatteryState &state) {
+    std::lock_guard<std::mutex> guard(state_lock);
+    state = view;
+    return true;
+}
+bool battery_configure(int milliamps) {
+    std::lock_guard<std::mutex> guard(state_lock);
+    if (!view.available || !view.present || view.applying || !requests || charge_code(milliamps) < 0) return false;
+    if (xQueueSend(requests, &milliamps, 0) != pdTRUE) return false;
+    view.applying = true;
+    view.message.clear();
+    return true;
 }

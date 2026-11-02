@@ -23,9 +23,10 @@ size_t inspected_clock;
 std::vector<lv_obj_t *> clock_marks;
 void show_primary();
 void update_clock_choices(ClockStyle style);
-enum class Section { Wifi, Clock, Storage, Display };
+enum class Section { Wifi, Clock, Storage, Display, Battery };
+constexpr int section_count = 5;
 Section section = Section::Wifi;
-lv_obj_t *sections[4], *side_rows[4], *side_icons[4], *side_labels[4];
+lv_obj_t *sections[section_count], *side_rows[section_count], *side_icons[section_count], *side_labels[section_count];
 lv_obj_t *storage_note;
 lv_obj_t *usb_button;
 bool usb_requested;
@@ -38,6 +39,12 @@ bool localized;
 AppWifiActions actions;
 MusicActions music_actions;
 DisplayPowerActions display_actions;
+BatteryActions battery_actions;
+lv_obj_t *battery_voltage, *battery_percent, *battery_status, *battery_usb;
+lv_obj_t *battery_current, *battery_input, *battery_choice, *battery_apply, *battery_note;
+bool battery_choice_dirty, refreshing_battery;
+void battery_status_update();
+
 DisplayPowerSettings display_settings;
 lv_obj_t *brightness_slider, *brightness_caption, *dim_choice, *off_choice, *display_note;
 bool brightness_dragging, refreshing_display;
@@ -159,7 +166,7 @@ void display_status() {
     for (unsigned i = 0; i < 5; ++i) if (off_times[i] == display_settings.off_seconds && lv_dropdown_get_selected(off_choice) != i) lv_dropdown_set_selected(off_choice, i);
     refreshing_display = false;
 }
-void settings_tick(lv_timer_t *) { storage_status(nullptr); display_status(); }
+void settings_tick(lv_timer_t *) { storage_status(nullptr); display_status(); battery_status_update(); }
 void display_changed(lv_event_t *event) {
     if (refreshing_display) return;
     auto code = lv_event_get_code(event);
@@ -174,7 +181,7 @@ void display_changed(lv_event_t *event) {
     bool queued = display_actions.configure && display_actions.configure(display_settings);
     lv_label_set_text(display_note, queued ? "" : tr("设置未生效，请重试", "Please try again"));
 }
-lv_obj_t *display_dropdown(lv_obj_t *parent, const char *options, int x, int y) {
+lv_obj_t *display_dropdown(lv_obj_t *parent, const char *options, int x, int y, lv_event_cb_t changed = display_changed) {
     auto *dropdown = lv_dropdown_create(parent);
     lv_obj_set_pos(dropdown, x, y); lv_obj_set_size(dropdown, 210, 48);
     lv_dropdown_set_options(dropdown, options);
@@ -193,14 +200,78 @@ lv_obj_t *display_dropdown(lv_obj_t *parent, const char *options, int x, int y) 
     lv_obj_set_style_text_color(list, lv_color_hex(foreground), lv_style_selector_t(LV_PART_SELECTED) | LV_STATE_CHECKED);
     lv_obj_set_style_text_color(list, lv_color_hex(foreground), lv_style_selector_t(LV_PART_SELECTED) | LV_STATE_PRESSED);
     scrollbar(list);
-    lv_obj_add_event_cb(dropdown, display_changed, LV_EVENT_VALUE_CHANGED, nullptr);
+    lv_obj_add_event_cb(dropdown, changed, LV_EVENT_VALUE_CHANGED, nullptr);
     return dropdown;
+}
+void battery_status_update() {
+    if (section != Section::Battery || !battery_choice) return;
+    BatteryState state;
+    const bool available = battery_actions.snapshot && battery_actions.snapshot(state) && state.available;
+    char value[128];
+    if (available && state.present && state.millivolts > 0)
+        snprintf(value, sizeof(value), tr("电压  %d.%03d V", "Voltage  %d.%03d V"), state.millivolts / 1000, state.millivolts % 1000);
+    else snprintf(value, sizeof(value), "%s", tr("电压  --", "Voltage  --"));
+    lv_label_set_text(battery_voltage, value);
+    if (available && state.present && state.percent >= 0)
+        snprintf(value, sizeof(value), tr("电量  %d%%", "Battery  %d%%"), state.percent);
+    else snprintf(value, sizeof(value), "%s", tr("电量  --", "Battery  --"));
+    lv_label_set_text(battery_percent, value);
+    const char *status = !available ? tr("读取不可用", "Unavailable") : !state.present ? tr("未连接电池", "No battery") :
+        state.discharging ? tr("放电中", "Discharging") : state.charged ? tr("已充满", "Full") :
+        state.charging ? (state.charge_stage == 0 ? tr("涓流充电", "Trickle charging") :
+            state.charge_stage == 1 ? tr("预充电", "Precharging") : state.charge_stage == 2 ? tr("恒流充电", "CC charging") :
+            state.charge_stage == 3 ? tr("恒压充电", "CV charging") : tr("充电中", "Charging")) : tr("未充电", "Not charging");
+    snprintf(value, sizeof(value), "%s  %s", tr("状态", "Status"), status);
+    lv_label_set_text(battery_status, value);
+    lv_label_set_text(battery_usb, !available ? tr("外接电源  --", "USB power  --") : state.usb_power ?
+        tr("外接电源  已连接", "USB power  Connected") : tr("外接电源  未连接", "USB power  Disconnected"));
+    if (available && state.charge_milliamps >= 0)
+        snprintf(value, sizeof(value), tr("目标电流  %d mA", "Target current  %d mA"), state.charge_milliamps);
+    else snprintf(value, sizeof(value), "%s", tr("目标电流  --", "Target current  --"));
+    lv_label_set_text(battery_current, value);
+    if (available && state.input_limit_milliamps >= 0)
+        snprintf(value, sizeof(value), tr("USB 限流  %d mA", "USB limit  %d mA"), state.input_limit_milliamps);
+    else snprintf(value, sizeof(value), "%s", tr("USB 限流  --", "USB limit  --"));
+    lv_label_set_text(battery_input, value);
+    if (!battery_choice_dirty && available && !state.applying) {
+        // 保留未知/超上限的真实读数；下拉框占位，不自动选择或写入新档位。
+        unsigned index = 0;
+        for (unsigned i = 0; i < sizeof(battery_charge_steps) / sizeof(int); ++i)
+            if (battery_charge_steps[i] == state.charge_milliamps) index = i + 1;
+        refreshing_battery = true;
+        lv_dropdown_set_selected(battery_choice, index);
+        refreshing_battery = false;
+    }
+    const unsigned choice = lv_dropdown_get_selected(battery_choice);
+    const bool changed = choice > 0 && battery_charge_steps[choice - 1] != state.charge_milliamps;
+    enable(battery_choice, available && state.present && !state.applying);
+    enable(battery_apply, available && state.present && !state.applying && choice > 0 && (changed || !state.message.empty()));
+    lv_label_set_text(lv_obj_get_child(battery_apply, 0), state.applying ? tr("应用中…", "Applying...") : tr("应用", "Apply"));
+    const char *note = !available ? tr("电池信息读取失败", "Battery unavailable") : !state.message.empty() ? state.message.c_str() :
+        state.thermal_limited ? tr("温度限制充电中", "Thermal regulation active") : state.input_limited ? tr("USB 输入限流中", "USB current limit active") :
+        "";
+    lv_label_set_text(battery_note, note);
+}
+void battery_changed(lv_event_t *) {
+    if (refreshing_battery) return;
+    battery_choice_dirty = true;
+    battery_status_update();
+}
+void battery_apply_clicked(lv_event_t *) {
+    const unsigned index = lv_dropdown_get_selected(battery_choice);
+    if (index == 0 || index > sizeof(battery_charge_steps) / sizeof(int)) return;
+    if (!battery_actions.configure || !battery_actions.configure(battery_charge_steps[index - 1])) {
+        lv_label_set_text(battery_note, tr("设置未提交，请稍后重试", "Please retry shortly"));
+        return;
+    }
+    battery_choice_dirty = false;
+    battery_status_update();
 }
 void show_primary() {
     detail = Detail::None;
     lv_obj_add_flag(wifi_detail, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(clock_detail, LV_OBJ_FLAG_HIDDEN);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < section_count; ++i) {
         if (i == int(section)) lv_obj_remove_flag(sections[i], LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(sections[i], LV_OBJ_FLAG_HIDDEN);
     }
@@ -256,7 +327,7 @@ void inspect_clock(lv_event_t *event) {
 void show_section(Section next, bool request_scan = true) {
     section = next;
     show_primary();
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < section_count; ++i) {
         const bool current = i == int(section);
         if (current) lv_obj_remove_flag(sections[i], LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(sections[i], LV_OBJ_FLAG_HIDDEN);
@@ -267,6 +338,7 @@ void show_section(Section next, bool request_scan = true) {
     }
     if (section == Section::Storage) storage_status(nullptr);
     if (section == Section::Display) display_status();
+    if (section == Section::Battery) { battery_choice_dirty = false; battery_status_update(); }
     if (request_scan && section == Section::Wifi && wifi.available && !wifi.connecting && !wifi.scanning) scan(nullptr);
 }
 void choose_section(lv_event_t *event) {
@@ -383,6 +455,7 @@ lv_obj_t *settings_app_create(const AppServices &services) {
     if (settings_screen) return settings_screen;
     music_actions = services.music;
     display_actions = services.display;
+    battery_actions = services.battery;
     actions = services.wifi;
     clock_config = services.clock;
     confirmed_style = clock_config.initial;
@@ -394,21 +467,21 @@ lv_obj_t *settings_app_create(const AppServices &services) {
     text(settings_screen, tr("设置", "Settings"), 32, 22, 700, lyrics_ui_title_font() ? lyrics_ui_title_font() : body);
     auto *sidebar = card(settings_screen, 24, 82, 240, 342);
     lv_obj_set_style_border_width(sidebar, 0, 0);
-    const char *names_cn[] = {"Wi-Fi 设置", "时钟风格", "USB 文件", "显示与省电"};
-    const char *names_en[] = {"Wi-Fi", "Clock style", "USB files", "Display"};
-    const AppIcon icons[] = {AppIcon::Wifi, AppIcon::Clock, AppIcon::Usb, AppIcon::Settings};
+    const char *names_cn[] = {"Wi-Fi 设置", "时钟风格", "USB 文件", "显示与省电", "电池管理"};
+    const char *names_en[] = {"Wi-Fi", "Clock style", "USB files", "Display", "Battery"};
+    const AppIcon icons[] = {AppIcon::Wifi, AppIcon::Clock, AppIcon::Usb, AppIcon::Settings, AppIcon::Battery};
     auto *right_panel = card(settings_screen, 292, 82, 964, 342);
     lv_obj_set_style_clip_corner(right_panel, true, 0);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < section_count; ++i) {
         auto *row = lv_button_create(sidebar);
         side_rows[i] = row;
-        lv_obj_set_pos(row, 12, 14 + i * 78); lv_obj_set_size(row, 216, 64);
+        lv_obj_set_pos(row, 12, 8 + i * 65); lv_obj_set_size(row, 216, 60);
         lv_obj_set_style_radius(row, 14, 0);
         lv_obj_set_style_shadow_width(row, 0, 0);
         lv_obj_set_style_bg_color(row, lv_color_hex(panel), 0);
         lv_obj_set_style_pad_all(row, 0, 0);
         side_icons[i] = app_icon_create(row, icons[i], 28);
-        lv_obj_set_pos(side_icons[i], 14, 18);
+        lv_obj_set_pos(side_icons[i], 14, 16);
         side_labels[i] = text(row, localized ? names_cn[i] : names_en[i], 56, 0, 150, body);
         lv_obj_align(side_labels[i], LV_ALIGN_LEFT_MID, 56, 0);
         lv_obj_add_event_cb(row, choose_section, LV_EVENT_CLICKED, reinterpret_cast<void *>(uintptr_t(i)));
@@ -486,6 +559,24 @@ lv_obj_t *settings_app_create(const AppServices &services) {
     lv_dropdown_set_dir(off_choice, LV_DIR_TOP);
     display_note = text(display_page, "", 28, 308, 900, body, muted);
     enable(brightness_slider, false); enable(dim_choice, false); enable(off_choice, false);
+
+    auto *battery_page = sections[4];
+    text(battery_page, tr("电池管理", "Battery"), 24, 22, 840, body);
+    battery_voltage = text(battery_page, "", 28, 82, 442, body);
+    battery_percent = text(battery_page, "", 492, 82, 442, body);
+    battery_status = text(battery_page, "", 28, 134, 442, body);
+    battery_usb = text(battery_page, "", 492, 134, 442, body);
+    battery_current = text(battery_page, "", 28, 186, 442, body);
+    battery_input = text(battery_page, "", 492, 186, 442, body);
+    text(battery_page, tr("充电档位", "Charge level"), 28, 248, 220, body);
+    std::string charge_options = tr("选择档位", "Select level");
+    for (int current : battery_charge_steps) charge_options += "\n" + std::to_string(current) + " mA";
+    battery_choice = display_dropdown(battery_page, charge_options.c_str(), 260, 236, battery_changed);
+    lv_dropdown_set_dir(battery_choice, LV_DIR_TOP);
+    lv_obj_set_style_max_height(lv_dropdown_get_list(battery_choice), 280, 0);
+    battery_apply = button(battery_page, tr("应用", "Apply"), 700, 236, 224, 48, battery_apply_clicked, true);
+    battery_note = text(battery_page, "", 28, 300, 900, body, muted);
+    enable(battery_choice, false); enable(battery_apply, false);
 
     password_screen = monochrome::screen(small);
     button(password_screen, tr(LV_SYMBOL_LEFT "  返回", LV_SYMBOL_LEFT "  Back"), 24, 14, 140, 46, cancel_password);

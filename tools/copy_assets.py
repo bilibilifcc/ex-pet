@@ -18,7 +18,7 @@ def main():
     if not destination.is_dir():
         raise SystemExit("目标必须是已存在的内存卡根目录")
     root = Path(__file__).resolve().parents[1] / "sdcard"
-    for name in ("fonts", "clocks"):
+    for name in ("fonts", "clocks", "pet"):
         source = root / name
         if not source.exists():
             continue
@@ -34,7 +34,7 @@ def main():
             if digest(item) != digest(output):
                 raise SystemExit(f"复制后校验失败：{output}")
             print(output)
-    print("字体和时钟资源复制并校验完成，请安全弹出内存卡后重启。")
+    print("字体、时钟和桌宠资源复制并校验完成，请安全弹出内存卡后重启。")
 
 
 if __name__ == "__main__":

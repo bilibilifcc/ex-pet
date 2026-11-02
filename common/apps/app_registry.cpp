@@ -2,6 +2,7 @@
 #include "settings_app.h"
 #include "music_ui.h"
 #include "lyrics_ui.h"
+#include "pet_ui.h"
 
 namespace {
 AppServices services;
@@ -22,6 +23,7 @@ const AppDefinition definitions[] = {
         music, music_ui_enter, music_ui_leave},
     {"clock", "时钟", "Clock", AppIcon::Clock, "自动校时 / 多种风格", "Network time / Styles",
         clock, clock_ui_enter, clock_ui_leave},
+    {"pet", "桌宠", "Companion", AppIcon::Pet, "月社妃", "Yueshefei", pet_ui_create, nullptr, nullptr},
 };
 } // namespace
 

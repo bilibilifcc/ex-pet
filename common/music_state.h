@@ -18,7 +18,7 @@ struct MusicSnapshot {
     float word_progress = -1;
     std::array<uint8_t, 32> spectrum{};
 };
-enum class MusicCommand { Play, Toggle, Previous, Next, Seek, Scan, Usb, Volume, UsbExit };
+enum class MusicCommand { Play, Toggle, Previous, Next, Seek, Scan, Usb, Volume, UsbExit, Stop };
 struct MusicSpectrumSnapshot {
     bool playing = false;
     uint32_t track_revision = 0;

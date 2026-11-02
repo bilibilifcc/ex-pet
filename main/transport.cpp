@@ -1,4 +1,5 @@
 #include "transport.h"
+#include "pet_service.h"
 #include "wire_protocol.h"
 #include "lyrics_ui.h"
 #include "storage.h"
@@ -265,6 +266,7 @@ esp_err_t transport_start(bool fonts_ready) {
     info.handler = health;
     if (ret == ESP_OK) ret = httpd_register_uri_handler(server, &info);
     if (ret == ESP_OK) ret = music_transfer_register(server);
+    if (ret == ESP_OK) ret = pet_service_register(server);
     if (ret == ESP_OK && xTaskCreate(watchdog, "lyrics_ws_watch", 3072, nullptr, 3, nullptr) != pdPASS)
         ret = ESP_ERR_NO_MEM;
     if (ret != ESP_OK) { httpd_stop(server); server = nullptr; return ret; }

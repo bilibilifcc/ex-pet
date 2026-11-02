@@ -29,7 +29,9 @@ namespace {
 MusicSpectrum analyzer;
 std::atomic<bool> spectrum_visible{false};
 bool spectrum_analyzing;
-struct Command { MusicCommand kind; int value; };
+struct Command { MusicCommand kind; int value; uint8_t *speech = nullptr; size_t bytes = 0; };
+uint8_t *speech_pcm;
+size_t speech_bytes, speech_offset;
 struct Word { std::string text; uint32_t start, end; };
 struct Line { uint32_t time; std::string text, translation; std::vector<Word> words; };
 // PCM 仅由 I2S 驱动复制进 DMA，不要求占用内部 RAM；启动时显式分配到 PSRAM。
@@ -70,6 +72,7 @@ uint32_t be32(const uint8_t *p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) <
 uint16_t u16(const uint8_t *p) { return p[0] | uint16_t(p[1]) << 8; }
 void message(const char *text) { std::lock_guard<std::mutex> guard(state_lock); state.message = text; }
 void stop() {
+    heap_caps_free(speech_pcm); speech_pcm = nullptr; speech_bytes = speech_offset = 0;
     music_audio_close(); output_open = false;
     if (file) fclose(file);
     file = nullptr;
@@ -402,7 +405,15 @@ void seek(int fraction) {
     paused = was_paused;
 }
 void command(const Command &c) {
-    if (c.kind == MusicCommand::Scan) scan();
+    if (c.speech) {
+        stop();
+        if (music_audio_open(24000) != ESP_OK) { heap_caps_free(c.speech); return; }
+        speech_pcm = c.speech; speech_bytes = c.bytes; speech_offset = 0;
+        return;
+    }
+    if (speech_pcm && c.kind != MusicCommand::Volume && c.kind != MusicCommand::Scan) stop();
+    if (c.kind == MusicCommand::Stop) stop();
+    else if (c.kind == MusicCommand::Scan) scan();
     else if (c.kind == MusicCommand::Play) start(c.value);
     else if (c.kind == MusicCommand::Toggle) {
         if (!file) { int n; { std::lock_guard<std::mutex> guard(state_lock); n = state.songs.size(); } if (n) start(selected < 0 ? 0 : selected); }
@@ -435,7 +446,14 @@ void worker(void *) {
     scan();
     while (true) {
         Command c;
-        if (xQueueReceive(queue, &c, file && !paused ? 0 : pdMS_TO_TICKS(80)) == pdTRUE) command(c);
+        if (xQueueReceive(queue, &c, (speech_pcm || (file && !paused)) ? 0 : pdMS_TO_TICKS(80)) == pdTRUE) command(c);
+        if (speech_pcm) {
+            size_t bytes = std::min(size_t(4096), speech_bytes - speech_offset);
+            bool ok = music_audio_write(speech_pcm + speech_offset, bytes) == ESP_OK;
+            speech_offset += bytes;
+            if (!ok || speech_offset == speech_bytes) stop();
+            vTaskDelay(1);
+        }
         if (file && !paused) {
             int result = pump();
             if (result == 0) {
@@ -488,6 +506,10 @@ esp_err_t music_player_start() {
         unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
         unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
     return ESP_OK;
+}
+bool music_player_speech(uint8_t *pcm, size_t bytes) {
+    Command c{MusicCommand::Play, 0, pcm, bytes};
+    return pcm && bytes && bytes % 4 == 0 && queue && xQueueSend(queue, &c, 0) == pdTRUE;
 }
 bool music_player_request(MusicCommand command, int value) {
     Command c{command, value}; return queue && xQueueSend(queue, &c, 0) == pdTRUE;

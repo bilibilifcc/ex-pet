@@ -20,7 +20,7 @@ flowchart TD
 | --- | --- |
 | `common/app_manager.h/.cpp` | 根据稳定 ID 打开应用，缓存首次创建的 screen，绑定子页面，统一右缘左滑返回 |
 | `common/apps/app_registry.cpp` | 名称、IconPark图标、说明、工厂及生命周期回调；适配各应用所需服务 |
-| `common/app_services.h` | Wi-Fi 命令、音乐命令／快照、时钟配置及启动资源引用 |
+| `common/app_services.h` | Wi-Fi 命令、音乐／电池命令与快照、显示设置、时钟配置及启动资源引用 |
 | `common/monochrome_theme.h`、`app_icons.*` | 首页与设置的黑白灰主题、IconPark掩码图标；原 `app_theme.h` 继续用于音乐与时钟 |
 | `common/app_ui.cpp` | 启动器、电量及网络摘要；不再包含设置业务 |
 | `common/apps/settings_app.cpp` | Wi-Fi、密码键盘、时钟风格和 USB 文件模式 |
@@ -91,3 +91,7 @@ void example_app_leave() { lv_timer_pause(timer); }
 边缘返回的捕获条占页面最右24像素，使用PRESS_LOCK追踪滑动，控件不要把必须操作的区域只放在这条边缘中。该对象不参与布局、不可滚动、不向父对象冒泡，不改变页面的视觉设计。长按退出注册已移除，按住普通控件不会触发应用退出。
 
 同一screen内有列表／详情层时，可在工厂返回前用 `app_manager_bind_page("id", root, true, back_callback)` 提前绑定根页回调。管理器之后遇到同一归属的已绑定screen会复用，不覆盖返回回调；回调先处理内部返回栈，一级再调用 `app_manager_home()`。每个详情入口应提供显式返回按钮，并与手势共用同一层级逻辑。
+
+## 产品界面文案
+
+界面只展示用户需要的信息、操作及必要的异常反馈。不要把实现细节、算法限制、开发说明、调试状态或教学小字放成常驻文案；这些内容写入开发文档或日志。不要显示“设置已保存”等正常成功提示。字段名称应准确且简短，例如用“目标电流”区分充电档位与实际测量，避免另加解释性页脚。与数据安全直接相关的操作确认仍须保留。
