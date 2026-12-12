@@ -14,11 +14,14 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from qq_cache import QQMusicCache, similarity
-from artwork import ArtworkStore, read_thumbnail
-
-
-from languages import parse_lrc, attach_translations, project_lyrics, MODES
+if __package__:
+    from .qq_cache import QQMusicCache, similarity
+    from .artwork import ArtworkStore, read_thumbnail
+    from .languages import parse_lrc, attach_translations, project_lyrics, MODES
+else:
+    from qq_cache import QQMusicCache, similarity
+    from artwork import ArtworkStore, read_thumbnail
+    from languages import parse_lrc, attach_translations, project_lyrics, MODES
 
 
 def match_score(track: dict, result: dict) -> float:
@@ -30,9 +33,33 @@ def match_score(track: dict, result: dict) -> float:
     return round(title * 0.55 + artist * 0.3 + timing * 0.15, 3)
 
 
+def read_cache_settings():
+    # 与 Windows 上同步助手的 QSettings 共享设置，独立仿真无需安装 Qt。
+    try:
+        import winreg
+    except ImportError:
+        return "", False, 2
+
+    def value(key, name, default):
+        try:
+            return winreg.QueryValueEx(key, name)[0]
+        except FileNotFoundError:
+            return default
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\LyricsScreen\SyncAssistant") as key:
+            directory = value(key, "lyrics_dir", "")
+            recursive = str(value(key, "lyrics_recursive", False)).lower() in ("true", "1")
+            interval = int(value(key, "lyrics_scan_seconds", 2))
+            return directory, recursive, max(1, min(300, interval))
+    except (OSError, TypeError, ValueError):
+        return "", False, 2
+
+
 class Bridge:
     def __init__(self, provider=None):
         self.provider = provider if provider is not None else QQMusicCache()
+        self.cache_options = ("", False, 2)
         self.next_lookup = 0.0
         self.lock = threading.RLock()
         self.track = {}
@@ -51,6 +78,20 @@ class Bridge:
         self.offset_ms = 0
         self.display_mode = "original"
         self.artwork = ArtworkStore()
+
+    def refresh_cache_settings(self):
+        options = read_cache_settings()
+        with self.lock:
+            if options == self.cache_options:
+                return
+            directory, recursive, scan_seconds = options
+            self.provider = QQMusicCache([directory] if directory else None, recursive, scan_seconds)
+            self.cache_options = options
+            self.key = None
+            self.generation += 1
+            self.search_generation += 1
+            self.results = {}
+            self.search = {"status": "idle", "results": [], "error": "", "query": ""}
 
     def update_track(self, track: dict, sessions: list[dict]):
         with self.lock:
@@ -215,6 +256,7 @@ async def poll_media(bridge: Bridge, stop: threading.Event):
     next_cover_attempt = 0
     while not stop.is_set():
         try:
+            bridge.refresh_cache_settings()
             sessions = list(manager.get_sessions())
             with bridge.lock:
                 selected = bridge.selected
@@ -341,14 +383,10 @@ def make_handler(bridge):
     return Handler
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Windows 系统媒体与歌词 API")
-    parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--demo", action="store_true", help="使用明确标记的原创演示歌词")
-    args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+def start_media(port, demo=False):
     bridge = Bridge()
-    if args.demo:
+    bridge.refresh_cache_settings()
+    if demo:
         bridge.command("/api/demo", {"enabled": True})
     stop = threading.Event()
     def media_worker():
@@ -357,8 +395,18 @@ def main():
         except Exception as exc:
             with bridge.lock:
                 bridge.media_error = f"媒体服务启动失败：{exc}"
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(bridge))
+    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(bridge))
     threading.Thread(target=media_worker, daemon=True).start()
+    return server, stop
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Windows 系统媒体与歌词 API")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--demo", action="store_true", help="使用明确标记的原创演示歌词")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    server, stop = start_media(args.port, args.demo)
     logging.info("歌词服务已启动：http://127.0.0.1:%s/api/state", args.port)
     try:
         server.serve_forever(poll_interval=0.25)

@@ -5,11 +5,11 @@ from datetime import datetime
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QSettings, QTimer, Qt, Slot
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QEvent, QSettings, QTimer, Qt, Slot
+from PySide6.QtGui import QFont, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
+    QSystemTrayIcon, QFormLayout, QSpinBox, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QLineEdit,
     QSizePolicy, QVBoxLayout, QWidget, QFileDialog, QInputDialog,
 )
@@ -21,30 +21,12 @@ from bridge import numeric
 from websocket_transport import normalize_url
 from lyrics_host.languages import project_lyrics
 
+from pet_companion import AssistantSettings, Companion, PET_ROOT, assistant_theme
+from desktop_pet.config import SettingsStore
+from desktop_pet.single_instance import SingleInstanceGuard
+from desktop_pet.theme import resolve_theme
+
 ROOT = Path(__file__).resolve().parents[1]
-STYLE = """
-QWidget { background: #101a21; color: #dce9e5; font-family: 'Microsoft YaHei UI'; font-size: 13px; }
-QFrame#card { background: #192b33; border: 1px solid #294048; border-radius: 16px; }
-QFrame#card QLabel, QFrame#card QCheckBox { background: transparent; border: none; }
-QLabel#heading { font-size: 26px; font-weight: 600; }
-QLabel#muted { color: #90aaa7; }
-QLabel#eyebrow { color: #9bc3b6; font-size: 12px; }
-QPushButton { background: #223941; border: 1px solid #375158; border-radius: 8px; padding: 9px 18px; }
-QPushButton:hover { background: #2b4850; }
-QPushButton:disabled { color: #63807e; }
-QPushButton#primary { background: #9ce7bd; color: #122b24; border: none; font-weight: 600; }
-QPushButton#primary:hover { background: #b2f1cd; }
-QPushButton#quiet { border: none; color: #9ebdb4; padding: 5px 0; text-align: left; }
-QComboBox { background: #101f27; border: 1px solid #375158; border-radius: 8px; padding: 9px 12px; }
-QComboBox::drop-down { border: none; width: 24px; }
-QComboBox QAbstractItemView { background: #1c3038; selection-background-color: #31584c; }
-QCheckBox { color: #9eb7b0; spacing: 8px; }
-QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid #59766e; border-radius: 3px; background: #14272c; }
-QCheckBox::indicator:checked { background: #9ce7bd; border-color: #9ce7bd; }
-QProgressBar { background: #2b4144; border: none; border-radius: 3px; height: 6px; }
-QProgressBar::chunk { background: #9ce7bd; border-radius: 3px; }
-QPlainTextEdit { background: #0d171e; border: 1px solid #294048; border-radius: 10px; padding: 8px; color: #a5c2b7; font-size: 12px; }
-"""
 
 
 def text(value="", name=None):
@@ -63,7 +45,7 @@ def clock(milliseconds):
 class Window(QMainWindow):
     def __init__(self, preferred_url=""):
         super().__init__()
-        self.setWindowTitle("歌词屏 · 同步助手")
+        self.setWindowTitle("月社妃 · 歌词同步助手")
         self.resize(1020, 730)
         self.setMinimumSize(900, 670)
         self.settings = QSettings("LyricsScreen", "SyncAssistant")
@@ -81,14 +63,29 @@ class Window(QMainWindow):
         layout.setSpacing(18)
         top = QHBoxLayout()
         headings = QVBoxLayout()
-        headings.addWidget(text("歌词屏", "heading"))
-        headings.addWidget(text("让桌面上的音乐，停留在屏幕上", "muted"))
+        headings.addWidget(text("月社妃", "heading"))
+        headings.addWidget(text("歌词同步助手", "muted"))
         top.addLayout(headings)
         top.addStretch()
         self.status_label = text("●  等待连接", "muted")
         self.status_label.setMinimumWidth(280)
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         top.addWidget(self.status_label)
+        top.addSpacing(16)
+        self.settings_button = QPushButton("参数设置")
+        self.settings_button.clicked.connect(self.configure_settings)
+        self.pet_button = QPushButton("桌宠对话")
+        self.pet_button.clicked.connect(lambda: self.open_pet(chat=True))
+        top.addWidget(self.pet_button)
+        top.addWidget(self.settings_button)
+        self.collapse_button = QPushButton("全部收起")
+        self.collapse_button.hide()
+        top.addWidget(self.collapse_button)
+        self.pet = None
+        self.settings_dialog = None
+        self.tray_enabled = False
+        self.restore_pet = False
+        self.apply_theme(resolve_theme("system"), "berry")
         layout.addLayout(top)
 
         connections = QFrame()
@@ -125,7 +122,7 @@ class Window(QMainWindow):
         self.title = text("等待音乐播放")
         self.title.setWordWrap(True)
         self.title.setMaximumHeight(150)
-        self.title.setStyleSheet("font-size: 24px; font-weight: 600; color: #eff8f1;")
+        self.title.setStyleSheet("font-size: 24px; font-weight: 600;")
         song_layout.addWidget(self.title)
         self.artist = text("打开 QQ 音乐，播放一首歌", "muted")
         self.artist.setWordWrap(True)
@@ -133,7 +130,7 @@ class Window(QMainWindow):
         song_layout.addWidget(self.artist)
         song_layout.addStretch()
         self.playback = text("等待播放")
-        self.playback.setStyleSheet("color: #9ce7bd;")
+        self.playback.setObjectName("highlight")
         song_layout.addWidget(self.playback)
         self.device = text("屏幕尚未连接", "muted")
         self.device.setWordWrap(True)
@@ -143,7 +140,8 @@ class Window(QMainWindow):
         preview = QFrame()
         preview.setObjectName("card")
         preview_layout = QVBoxLayout(preview)
-        preview_layout.setContentsMargins(26, 24, 26, 24)
+        preview_layout.setContentsMargins(24, 16, 24, 16)
+        preview_layout.setSpacing(3)
         preview_heading = QHBoxLayout()
         preview_heading.addWidget(text("歌词预览", "eyebrow"))
         preview_heading.addStretch()
@@ -168,13 +166,14 @@ class Window(QMainWindow):
             row_layout.setSpacing(2)
             line = text("等待歌词" if index == 2 else "")
             line.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-            line.setMinimumHeight(44 if index != 2 else 64)
+            line.setMinimumHeight(26 if index != 2 else 40)
             line.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             line.setTextFormat(Qt.TextFormat.PlainText)
-            line.setStyleSheet(f"font-size: {24 if index == 2 else 16}px; color: {'#acf1ca' if index == 2 else '#89a79f' if index in (1, 3) else '#54716b'}; font-weight: {600 if index == 2 else 400};")
-            secondary = text("")
+            line.setObjectName("highlight" if index == 2 else "muted")
+            line.setStyleSheet(f"font-size: {24 if index == 2 else 16}px; font-weight: {600 if index == 2 else 400};")
+            secondary = text("", "muted")
             secondary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            secondary.setStyleSheet(f"font-size: {16 if index == 2 else 12}px; color: #89a79f;")
+            secondary.setStyleSheet(f"font-size: {16 if index == 2 else 12}px;")
             secondary.hide()
             row_layout.addWidget(secondary)
             row_layout.addWidget(line)
@@ -201,6 +200,10 @@ class Window(QMainWindow):
         self.offset_step = QComboBox()
         for label, milliseconds in [("每次 0.1 秒", 100), ("每次 0.5 秒", 500), ("每次 1 秒", 1000)]:
             self.offset_step.addItem(label, milliseconds)
+        saved_step = self.settings.value("offset_step_ms", 100, type=int)
+        self.offset_step.setCurrentIndex(max(0, self.offset_step.findData(saved_step)))
+        self.offset_step.currentIndexChanged.connect(
+            lambda: self.settings.setValue("offset_step_ms", self.offset_step.currentData()))
         timing_row.addWidget(self.offset_step)
         self.advance_button = QPushButton("歌词前移")
         self.advance_button.clicked.connect(lambda: self.adjust_offset(self.offset_step.currentData()))
@@ -280,13 +283,170 @@ class Window(QMainWindow):
         self.offset_ms = max(-60000, min(60000, int(value)))
         self.worker.set_offset_ms(self.offset_ms)
         self.settings.setValue("offset_ms", self.offset_ms)
+        seconds = f"{abs(self.offset_ms) / 1000:.3f}".rstrip("0")
+        if seconds.endswith("."):
+            seconds += "0"
         self.offset_label.setText("未偏移" if not self.offset_ms else
-                                  f"{'前移' if self.offset_ms > 0 else '滞后'} {abs(self.offset_ms) / 1000:.1f} 秒")
+                                  f"{'前移' if self.offset_ms > 0 else '滞后'} {seconds} 秒")
         self.advance_button.setEnabled(self.offset_ms < 60000)
         self.delay_button.setEnabled(self.offset_ms > -60000)
         self.reset_offset_button.setEnabled(self.offset_ms != 0)
         if self.last_snapshot is not None:
             self.update_state(self.last_snapshot)
+
+    def apply_theme(self, mode, accent):
+        self.setStyleSheet(assistant_theme(mode, accent))
+
+    def restore(self):
+        if self.restore_pet and self.pet:
+            self.pet.show()
+            self.restore_pet = False
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def attach_pet(self):
+        if not self.pet_guard.acquire():
+            return False
+        self.pet = Companion(self)
+        self.pet_guard.activation_requested.connect(lambda: self.open_pet(chat=True))
+        self.tray_enabled = QSystemTrayIcon.isSystemTrayAvailable()
+        self.collapse_button.setVisible(self.tray_enabled)
+        self.collapse_button.clicked.connect(self.pet.collapse)
+        QApplication.instance().setQuitOnLastWindowClosed(False)
+        return True
+
+    def open_pet(self, chat=False):
+        if self.closing:
+            return
+        if not self.pet and not self.attach_pet():
+            return
+        if self.pet.active_timer.isActive():
+            self.update_pet_address()
+        if chat:
+            self.pet.show_chat()
+        else:
+            self.pet.show()
+
+    def update_pet_address(self):
+        address = self.address.text().strip()
+        try:
+            self.pet.set_device_address(normalize_url(address) if address else "")
+        except ValueError as error:
+            self.append_log(str(error))
+
+    def configure_settings(self):
+        if self.settings_dialog:
+            self.settings_dialog.raise_()
+            self.settings_dialog.activateWindow()
+            return
+        self.settings.sync()
+        store = self.pet.settings_store if self.pet else SettingsStore()
+        settings = self.pet.settings if self.pet else store.load()
+        dialog = AssistantSettings(store, settings, self)
+        self.settings_dialog = dialog
+        if dialog.exec():
+            dialog.lyrics_page.save()
+            if self.pet:
+                self.pet.apply_settings()
+            else:
+                self.apply_theme(resolve_theme(settings.theme_mode), settings.accent_color)
+        self.settings_dialog = None
+        dialog.deleteLater()
+
+    def lyrics_settings_page(self, dialog):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(12)
+        layout.addWidget(text("QQ 音乐歌词目录", "eyebrow"))
+        row = QHBoxLayout()
+        directory = QLineEdit(self.settings.value("lyrics_dir", ""))
+        directory.setPlaceholderText("留空时自动查找 QQ 音乐缓存")
+        row.addWidget(directory, 1)
+        browse = QPushButton("浏览…")
+
+        def choose():
+            selected = QFileDialog.getExistingDirectory(dialog, "选择歌词目录", directory.text())
+            if selected:
+                directory.setText(selected)
+
+        browse.clicked.connect(choose)
+        row.addWidget(browse)
+        automatic = QPushButton("自动查找")
+        automatic.clicked.connect(directory.clear)
+        row.addWidget(automatic)
+        layout.addLayout(row)
+        recursive = QCheckBox("同时搜索子目录")
+        recursive.setChecked(self.settings.value("lyrics_recursive", False, type=bool))
+        layout.addWidget(recursive)
+        interval = QSpinBox()
+        interval.setRange(1, 300)
+        interval.setSuffix(" 秒")
+        interval.setValue(self.settings.value("lyrics_scan_seconds", 2, type=int))
+        scan = QHBoxLayout()
+        scan.addWidget(text("缓存扫描间隔"))
+        scan.addWidget(interval)
+        scan.addStretch()
+        layout.addLayout(scan)
+        cache = (self.last_snapshot or {}).get("source", {}).get("cache", {})
+        if cache:
+            paths = "、".join(cache["directories"]) or "未找到缓存目录"
+            status = text(f"当前索引共 {cache['song_count']} 首 · {paths}", "muted")
+            status.setWordWrap(True)
+            layout.addWidget(status)
+        layout.addSpacing(6)
+        layout.addWidget(text("歌词显示与同步", "eyebrow"))
+        form = QFormLayout()
+        form.setSpacing(10)
+        language = QComboBox()
+        step = QComboBox()
+        for target, source in ((language, self.language_mode), (step, self.offset_step)):
+            for index in range(source.count()):
+                target.addItem(source.itemText(index), source.itemData(index))
+            target.setCurrentIndex(source.currentIndex())
+        offset = QSpinBox()
+        offset.setRange(-60000, 60000)
+        offset.setSuffix(" 毫秒")
+        offset.setValue(self.offset_ms)
+        offset.setSingleStep(step.currentData())
+        step.currentIndexChanged.connect(lambda: offset.setSingleStep(step.currentData()))
+        form.addRow("歌词语言", language)
+        form.addRow("时间调整步长", step)
+        form.addRow("时间偏移", offset)
+        form.addRow("", text("正值让歌词提前，负值让歌词滞后", "muted"))
+        layout.addLayout(form)
+        auto_connect = QCheckBox("启动时自动连接屏幕")
+        auto_connect.setChecked(self.auto_connect.isChecked())
+        layout.addWidget(auto_connect)
+        auto_pet = QCheckBox("启动时显示桌宠")
+        auto_pet.setChecked(self.settings.value("auto_pet", True, type=bool))
+        layout.addWidget(auto_pet)
+        layout.addSpacing(6)
+        layout.addStretch()
+
+        def validate():
+            path = directory.text().strip()
+            if path and not Path(path).is_dir():
+                QMessageBox.warning(dialog, "歌词目录", "请选择一个存在的目录，或清空路径以自动查找。")
+                return False
+            return True
+
+        def save():
+            path = directory.text().strip()
+            self.settings.setValue("lyrics_dir", str(Path(path).resolve()) if path else "")
+            self.settings.setValue("lyrics_recursive", recursive.isChecked())
+            self.settings.setValue("lyrics_scan_seconds", interval.value())
+            self.language_mode.setCurrentIndex(language.currentIndex())
+            self.offset_step.setCurrentIndex(step.currentIndex())
+            self.set_offset(offset.value())
+            self.auto_connect.setChecked(auto_connect.isChecked())
+            self.settings.setValue("auto_pet", auto_pet.isChecked())
+            self.settings.sync()
+
+        page.validate = validate
+        page.save = save
+        return page
 
     def toggle_connection(self):
         if self.want_connection:
@@ -305,6 +465,8 @@ class Window(QMainWindow):
             self.preferred_url = port
             self.settings.setValue("websocket_url", port)
             self.worker.connect_url(port)
+            if self.pet and self.pet.active_timer.isActive():
+                self.pet.set_device_address(port)
             self.want_connection = True
             self.connect_button.setText("断开连接")
             self.address.setEnabled(False)
@@ -316,8 +478,8 @@ class Window(QMainWindow):
                  "service": "媒体服务重连中"}.get(code, message)
         self.status_label.setText("●  " + brief)
         self.status_label.setToolTip(message)
-        color = "#9ce7bd" if code == "connected" else "#e4bc7a" if code in ("retry", "fonts", "error", "service") else "#90aaa7"
-        self.status_label.setStyleSheet(f"color: {color};")
+        self.status_label.setObjectName("highlight" if code == "connected" else "muted")
+        self.status_label.style().polish(self.status_label)
         if code != "connected":
             self.device.setText("屏幕尚未连接" if code == "idle" else "正在等待屏幕确认")
 
@@ -360,7 +522,7 @@ class Window(QMainWindow):
                 value = "等待歌词" if track["title"] else "让音乐与文字相遇"
             label.setText(value)
             label.setToolTip(value)
-            label.setMinimumHeight((34 if row == 2 else 24) if preview["bilingual"] else (64 if row == 2 else 44))
+            label.setMinimumHeight(38 if row == 2 else 24)
             self.lyric_rows[row].setVisible(not preview["bilingual"] or row in (1, 2, 3))
             self.secondary_lyrics[row].setText(secondary)
             self.secondary_lyrics[row].setToolTip(secondary)
@@ -429,7 +591,24 @@ class Window(QMainWindow):
         if self.closing and not self.worker.isRunning():
             self.close()
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and self.isMinimized() and self.tray_enabled:
+            QTimer.singleShot(0, self.hide_minimized)
+
+    def hide_minimized(self):
+        if self.isMinimized():
+            self.hide()
+
+    def request_exit(self):
+        self.closing = True
+        self.close()
+
     def closeEvent(self, event):
+        if self.tray_enabled and not self.closing:
+            event.ignore()
+            self.hide()
+            return
         if self.music_upload and self.music_upload.isRunning():
             self.closing = True
             self.music_upload.stop()
@@ -444,6 +623,8 @@ class Window(QMainWindow):
             event.ignore()
         else:
             event.accept()
+            if self.pet:
+                self.pet.shutdown()
 
     def worker_finished(self):
         if self.closing:
@@ -454,19 +635,6 @@ class Window(QMainWindow):
             self.connect_button.setEnabled(False)
 
 
-def icon():
-    pixmap = QPixmap(64, 64)
-    pixmap.fill(QColor("#101a21"))
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor("#9ce7bd"))
-    for x, height in [(14, 18), (25, 34), (36, 26), (47, 14)]:
-        painter.drawRoundedRect(x, (64 - height) // 2, 6, height, 3, 3)
-    painter.end()
-    return QIcon(pixmap)
-
-
 def main():
     parser = argparse.ArgumentParser(description="歌词屏同步助手")
     parser.add_argument("--url", default="", help="ws://开发板IP/ws")
@@ -475,9 +643,8 @@ def main():
     args = parser.parse_args()
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    app.setStyleSheet(STYLE)
     app.setFont(QFont("Microsoft YaHei UI", 10))
-    app.setWindowIcon(icon())
+    app.setWindowIcon(QIcon(str(PET_ROOT / "assets/icon.png")))
     name = "LyricsScreen.SyncAssistant.v1"
     existing = QLocalSocket()
     existing.connectToServer(name)
@@ -490,21 +657,27 @@ def main():
         QMessageBox.warning(None, "歌词屏", "同步助手已经启动，请切换到已有窗口。")
         return 1
     window = Window(args.url)
+    window.pet_guard = SingleInstanceGuard("YuesheFeiDesktopPet.instance", app)
+    if window.attach_pet():
+        if window.settings.value("auto_pet", True, type=bool):
+            window.open_pet()
+    else:
+        window.append_log("已检测到独立桌宠，退出独立桌宠并重开助手后可共用托盘。")
+
     def activate():
         connection = server.nextPendingConnection()
         if connection is not None:
             connection.disconnectFromServer()
             connection.deleteLater()
-        window.showNormal()
-        window.raise_()
-        window.activateWindow()
+        window.restore()
     server.newConnection.connect(activate)
     window.show()
     if args.screenshot:
         QTimer.singleShot(5000, lambda: window.grab().save(str(args.screenshot)))
     if args.quit_after:
-        QTimer.singleShot(args.quit_after, window.close)
+        QTimer.singleShot(args.quit_after, window.request_exit)
     result = app.exec()
+    window.pet_guard.close()
     server.close()
     return result
 

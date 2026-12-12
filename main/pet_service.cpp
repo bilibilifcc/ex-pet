@@ -5,7 +5,7 @@
 #include "wire_protocol.h"
 #include "esp_lvgl_port.h"
 #include "esp_heap_caps.h"
-#include "mbedtls/base64.h"
+#include "pet_audio_stream.h"
 #include <cJSON.h>
 #include <cmath>
 #include <cstdio>
@@ -13,7 +13,6 @@
 #include <new>
 #include <vector>
 namespace {
-constexpr size_t max_audio = 24000 * 4 * 40; // 40 seconds, stereo s16le
 int active_fd = -1;
 httpd_handle_t service_server;
 uint8_t *sprites;
@@ -21,11 +20,19 @@ lv_image_dsc_t images[7];
 struct Session {
     int fd;
     lyrics_wire::Decoder decoder;
-    uint8_t *audio = nullptr;
-    size_t bytes = 0, received = 0;
+    pet_audio::Stream *stream = nullptr;
     uint32_t crc = 0;
-    ~Session() { heap_caps_free(audio); }
-    void abort() { heap_caps_free(audio); audio = nullptr; bytes = received = 0; }
+    unsigned unacknowledged = 0;
+    bool complete = false;
+    ~Session() { clear(!complete); }
+    void clear(bool cancel) {
+        if (stream) {
+            if (cancel) stream->aborted.store(true);
+            stream->release(); stream = nullptr;
+        }
+        complete = false; unacknowledged = 0;
+    }
+    void abort() { clear(true); }
 };
 const cJSON *item(const cJSON *r, const char *k) { return cJSON_GetObjectItemCaseSensitive(r,k); }
 const char *str(const cJSON *r, const char *k) { auto *v=item(r,k); return cJSON_IsString(v) ? v->valuestring : ""; }
@@ -65,25 +72,68 @@ const char *receive(Session &s,const cJSON *r) {
     }
     if(!strcmp(t,"pet_stop")) { s.abort(); return music_player_request(MusicCommand::Stop) ? nullptr : "audio_busy"; }
     if(!strcmp(t,"pet_abort")) { s.abort(); return nullptr; }
-    if(!strcmp(t,"pet_begin")) {
-        s.abort(); size_t crc;
-        if(!number(r,"bytes",s.bytes,max_audio) || !s.bytes || s.bytes%4 || !number(r,"crc",crc,UINT32_MAX)) return "invalid_audio";
-        s.crc=crc; s.audio=static_cast<uint8_t *>(heap_caps_malloc(s.bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
-        return s.audio ? nullptr : "no_memory";
+    if(!strcmp(t,"pet_stream_begin")) {
+        s.abort(); size_t crc, bytes, id;
+        if(!number(r,"bytes",bytes,pet_audio::max_bytes) || !bytes || bytes%2 ||
+            !number(r,"crc",crc,UINT32_MAX) || !number(r,"stream",id,UINT32_MAX) || !id) return "invalid_audio";
+        s.crc=crc; s.stream=pet_audio::Stream::create(uint32_t(id),bytes);
+        if(!s.stream) return "no_memory";
+        if(!music_player_stream(s.stream)) { s.abort(); return "audio_busy"; }
+        return nullptr;
     }
-    if(!s.audio) return "need_begin";
-    if(!strcmp(t,"pet_chunk")) {
-        size_t offset, decoded=0; const char *data=str(r,"data");
-        if(!number(r,"offset",offset,s.bytes) || offset!=s.received || !*data || strlen(data)>16384) return "invalid_chunk";
-        if(mbedtls_base64_decode(s.audio+s.received,s.bytes-s.received,&decoded,reinterpret_cast<const uint8_t *>(data),strlen(data)) || !decoded) return "invalid_base64";
-        s.received+=decoded; return nullptr;
-    }
-    if(!strcmp(t,"pet_commit")) {
-        if(s.received!=s.bytes || lyrics_wire::crc32(s.audio,s.bytes)!=s.crc) return "audio_crc";
-        if(!music_player_speech(s.audio,s.bytes)) return "audio_busy";
-        s.audio=nullptr; s.bytes=s.received=0; return nullptr;
+    if(!strcmp(t,"pet_stream_commit")) {
+        if(!s.stream || s.complete) return "need_begin";
+        if(s.stream->aborted.load()) return "audio_cancelled";
+        if(s.stream->received.load(std::memory_order_acquire)!=s.stream->total ||
+            lyrics_wire::crc32(s.stream->data,s.stream->total)!=s.crc) { s.abort(); return "audio_crc"; }
+        s.stream->committed.store(true); s.complete=true;
+        return nullptr;
     }
     return "unknown_type";
+}
+void stream_status(cJSON *ack, const Session &s) {
+    if (!s.stream) return;
+    cJSON_AddNumberToObject(ack,"stream",s.stream->id);
+    cJSON_AddNumberToObject(ack,"received",s.stream->received.load(std::memory_order_acquire));
+    cJSON_AddNumberToObject(ack,"played",s.stream->played.load());
+    cJSON_AddStringToObject(ack,"state",pet_audio::state_name(s.stream->state.load()));
+}
+void send_ack(httpd_req_t *req, const Session &s, const char *error, bool binary, size_t seq=0) {
+    auto *ack=cJSON_CreateObject();
+    cJSON_AddNumberToObject(ack,"v",1);
+    if(binary) cJSON_AddStringToObject(ack,"type","pet_audio_ack");
+    else cJSON_AddNumberToObject(ack,"seq",seq);
+    cJSON_AddBoolToObject(ack,"ok",!error);
+    cJSON_AddStringToObject(ack,"error",error?error:"");
+    cJSON_AddStringToObject(ack,"pet_capability","pet_pcm24_stream_v2");
+    cJSON_AddBoolToObject(ack,"assets_ready",sprites!=nullptr);
+    cJSON_AddNumberToObject(ack,"chunk_bytes",pet_audio::chunk_bytes);
+    cJSON_AddNumberToObject(ack,"window_chunks",pet_audio::window_chunks);
+    stream_status(ack,s);
+    char *body=cJSON_PrintUnformatted(ack);
+    if(body) {
+        auto frame=lyrics_wire::encode(body); httpd_ws_frame_t response={};
+        response.type=HTTPD_WS_TYPE_BINARY; response.payload=frame.data(); response.len=frame.size();
+        httpd_ws_send_frame(req,&response); cJSON_free(body);
+    }
+    cJSON_Delete(ack);
+}
+const char *audio_frame(Session &s,const uint8_t *data,size_t size) {
+    // PAV2: magic, stream id, byte offset, payload bytes, payload CRC32 (all LE).
+    if(size<20 || !s.stream || s.complete) return "need_begin";
+    auto *stream=s.stream;
+    const size_t offset=lyrics_wire::read32(data+8), bytes=lyrics_wire::read32(data+12);
+    const size_t received=stream->received.load(std::memory_order_acquire);
+    if(stream->aborted.load()) return "audio_cancelled";
+    if(lyrics_wire::read32(data+4)!=stream->id || offset!=received || !bytes || bytes%2 ||
+        bytes>pet_audio::chunk_bytes || size!=bytes+20 || bytes>stream->total-received) return "invalid_audio_frame";
+    if(lyrics_wire::crc32(data+20,bytes)!=lyrics_wire::read32(data+16)) return "audio_chunk_crc";
+    memcpy(stream->data+received,data+20,bytes);
+    stream->touched_ms.store(uint32_t(esp_timer_get_time()/1000));
+    // Publish only validated, fully copied samples to the audio worker.
+    stream->received.store(received+bytes,std::memory_order_release);
+    ++s.unacknowledged;
+    return nullptr;
 }
 void close(void *ptr) { auto *s=static_cast<Session *>(ptr); if(active_fd==s->fd) active_fd=-1; delete s; }
 esp_err_t handler(httpd_req_t *req) {
@@ -99,17 +149,22 @@ esp_err_t handler(httpd_req_t *req) {
     if(packet.type!=HTTPD_WS_TYPE_BINARY || packet.len>24*1024 || !packet.len) return ESP_ERR_INVALID_SIZE;
     std::vector<uint8_t> data(packet.len); packet.payload=data.data();
     ret=httpd_ws_recv_frame(req,&packet,packet.len); if(ret!=ESP_OK) return ret;
+    if(data.size()>=4 && !memcmp(data.data(),"PAV2",4)) {
+        const char *error=audio_frame(*s,data.data(),data.size());
+        const bool final=s->stream && s->stream->received.load()==s->stream->total;
+        if(error || final || s->unacknowledged>=pet_audio::window_chunks) {
+            send_ack(req,*s,error,true);
+            s->unacknowledged=0;
+        }
+        if(error) s->abort();
+        return ESP_OK;
+    }
     s->decoder.feed(data.data(),data.size(),[&](const std::string &json){
         auto *r=cJSON_ParseWithLength(json.c_str(),json.size()); size_t seq,v;
         if(!r) return;
         if(number(r,"seq",seq,2147483647) && number(r,"v",v,1) && v==1) {
             const char *error=receive(*s,r);
-            auto *ack=cJSON_CreateObject(); cJSON_AddNumberToObject(ack,"v",1); cJSON_AddNumberToObject(ack,"seq",seq);
-            cJSON_AddBoolToObject(ack,"ok",!error); cJSON_AddStringToObject(ack,"error",error?error:"");
-            cJSON_AddStringToObject(ack,"pet_capability","pet_pcm24_v1"); cJSON_AddBoolToObject(ack,"assets_ready",sprites!=nullptr);
-            char *body=cJSON_PrintUnformatted(ack);
-            if(body) { auto frame=lyrics_wire::encode(body); httpd_ws_frame_t response={}; response.type=HTTPD_WS_TYPE_BINARY; response.payload=frame.data(); response.len=frame.size(); httpd_ws_send_frame(req,&response); cJSON_free(body); }
-            cJSON_Delete(ack);
+            send_ack(req,*s,error,false,seq);
         }
         cJSON_Delete(r);
     }); return ESP_OK;

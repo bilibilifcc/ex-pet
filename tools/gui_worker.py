@@ -1,9 +1,6 @@
 """界面外的媒体读取、WebSocket 同步和本次服务进程管理。"""
-import os
-from pathlib import Path
 import shutil
 import subprocess
-import sys
 import threading
 import time
 import json
@@ -15,8 +12,8 @@ from bridge import Link, BoardBusy, compact_state, get_source
 from run_host import healthy
 from board_artwork import ArtworkCache
 from lyrics_host.languages import project_lyrics, MODES
+from lyrics_host.qq_cache import decode_lock
 
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def sync_preview_settings(mode, offset):
@@ -31,45 +28,33 @@ def sync_preview_settings(mode, offset):
 
 
 class BackendService:
+    """Share the GUI process with the local media API; reuse an existing API if present."""
+
     def __init__(self):
-        self.process = None
-        self.log = None
+        self.server = None
 
     def ensure(self, stopped):
+        if self.server and self.thread.is_alive():
+            return
+        if stopped.is_set():
+            raise InterruptedError()
         if healthy():
             return
         if not shutil.which("node"):
             raise RuntimeError("未找到 Node.js，无法读取 QQ 音乐缓存歌词")
+        from lyrics_host.server import start_media
         self.close()
-        cache = ROOT / ".cache"
-        cache.mkdir(exist_ok=True)
-        self.log = (cache / "lyrics-host.log").open("ab")
-        self.process = subprocess.Popen(
-            [sys.executable, str(ROOT / "tools/lyrics_host/server.py")], cwd=ROOT,
-            stdout=self.log, stderr=self.log,
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        deadline = time.monotonic() + 15
-        while not healthy():
-            if stopped.wait(0.15):
-                raise InterruptedError()
-            if self.process.poll() is not None or time.monotonic() > deadline:
-                raise RuntimeError("媒体服务启动失败，请查看 .cache/lyrics-host.log")
+        self.server, self.stop = start_media(8765)
+        self.thread = threading.Thread(target=self.server.serve_forever, args=(0.1,), daemon=True)
+        self.thread.start()
 
     def close(self):
-        if self.process is not None:
-            if self.process.poll() is None:
-                self.process.terminate()
-                try:
-                    self.process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    self.process.kill()
-                    self.process.wait(timeout=2)
-            self.process = None
-        if self.log is not None:
-            self.log.close()
-            self.log = None
+        if self.server:
+            self.stop.set()
+            self.server.shutdown()
+            self.server.server_close()
+            self.thread.join()
+            self.server = None
 
 
 class SyncWorker(QThread):
@@ -183,8 +168,14 @@ class SyncWorker(QThread):
                             next_retry = started + 1
                         else:
                             board = link.sync(state)
-                            if link.artwork_capable:
-                                art_reply = link.sync_artwork(artwork.get(source, "http://127.0.0.1:8765"))
+                            # Defer cover decoding while the voice or QRC worker is busy.
+                            # Timeline updates above must never wait on this lock.
+                            if link.artwork_capable and decode_lock.acquire(blocking=False):
+                                try:
+                                    cover = artwork.get(source, "http://127.0.0.1:8765")
+                                finally:
+                                    decode_lock.release()
+                                art_reply = link.sync_artwork(cover)
                                 if art_reply is not None:
                                     board = art_reply
                             latency = (time.monotonic() - sent) * 1000

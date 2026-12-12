@@ -1,5 +1,6 @@
 #include "music_player.h"
 #include "music_audio.h"
+#include "pet_audio_stream.h"
 #include "music_spectrum.h"
 #include "storage.h"
 #include "usb_msc.h"
@@ -29,9 +30,9 @@ namespace {
 MusicSpectrum analyzer;
 std::atomic<bool> spectrum_visible{false};
 bool spectrum_analyzing;
-struct Command { MusicCommand kind; int value; uint8_t *speech = nullptr; size_t bytes = 0; };
-uint8_t *speech_pcm;
-size_t speech_bytes, speech_offset;
+struct Command { MusicCommand kind; int value; pet_audio::Stream *speech = nullptr; };
+pet_audio::Stream *speech_stream;
+size_t speech_offset;
 struct Word { std::string text; uint32_t start, end; };
 struct Line { uint32_t time; std::string text, translation; std::vector<Word> words; };
 // PCM 仅由 I2S 驱动复制进 DMA，不要求占用内部 RAM；启动时显式分配到 PSRAM。
@@ -72,7 +73,14 @@ uint32_t be32(const uint8_t *p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) <
 uint16_t u16(const uint8_t *p) { return p[0] | uint16_t(p[1]) << 8; }
 void message(const char *text) { std::lock_guard<std::mutex> guard(state_lock); state.message = text; }
 void stop() {
-    heap_caps_free(speech_pcm); speech_pcm = nullptr; speech_bytes = speech_offset = 0;
+    if (speech_stream) {
+        if (speech_stream->state.load() != pet_audio::State::Complete && speech_stream->state.load() != pet_audio::State::Failed) {
+            speech_stream->aborted.store(true);
+            speech_stream->state.store(pet_audio::State::Stopped);
+        }
+        speech_stream->release(); speech_stream = nullptr;
+    }
+    speech_offset = 0;
     music_audio_close(); output_open = false;
     if (file) fclose(file);
     file = nullptr;
@@ -407,11 +415,10 @@ void seek(int fraction) {
 void command(const Command &c) {
     if (c.speech) {
         stop();
-        if (music_audio_open(24000) != ESP_OK) { heap_caps_free(c.speech); return; }
-        speech_pcm = c.speech; speech_bytes = c.bytes; speech_offset = 0;
+        speech_stream = c.speech; speech_offset = 0;
         return;
     }
-    if (speech_pcm && c.kind != MusicCommand::Volume && c.kind != MusicCommand::Scan) stop();
+    if (speech_stream && c.kind != MusicCommand::Volume && c.kind != MusicCommand::Scan) stop();
     if (c.kind == MusicCommand::Stop) stop();
     else if (c.kind == MusicCommand::Scan) scan();
     else if (c.kind == MusicCommand::Play) start(c.value);
@@ -446,13 +453,35 @@ void worker(void *) {
     scan();
     while (true) {
         Command c;
-        if (xQueueReceive(queue, &c, (speech_pcm || (file && !paused)) ? 0 : pdMS_TO_TICKS(80)) == pdTRUE) command(c);
-        if (speech_pcm) {
-            size_t bytes = std::min(size_t(4096), speech_bytes - speech_offset);
-            bool ok = music_audio_write(speech_pcm + speech_offset, bytes) == ESP_OK;
-            speech_offset += bytes;
-            if (!ok || speech_offset == speech_bytes) stop();
-            vTaskDelay(1);
+        if (xQueueReceive(queue, &c, (speech_stream || (file && !paused)) ? 0 : pdMS_TO_TICKS(80)) == pdTRUE) command(c);
+        if (speech_stream) {
+            auto *stream = speech_stream;
+            const size_t received = stream->received.load(std::memory_order_acquire);
+            if (stream->aborted.load() || (!stream->committed.load() &&
+                    uint32_t(uint32_t(esp_timer_get_time() / 1000) - stream->touched_ms.load()) > pet_audio::receive_timeout_ms)) {
+                stream->aborted.store(true); stop();
+            } else if (!output_open && (received >= pet_audio::prebuffer_bytes || received == stream->total)) {
+                if (music_audio_open(24000) != ESP_OK) {
+                    stream->state.store(pet_audio::State::Failed); stream->aborted.store(true); stop();
+                } else {
+                    output_open = true; stream->state.store(pet_audio::State::Playing);
+                    ESP_LOGI("pet_audio", "开始流式播放：buffered=%u total=%u", unsigned(received), unsigned(stream->total));
+                }
+            } else if (output_open && received > speech_offset) {
+                const size_t bytes = std::min(size_t(2048), received - speech_offset);
+                auto *out = reinterpret_cast<int16_t *>(stereo.data());
+                const auto *mono = reinterpret_cast<const int16_t *>(stream->data + speech_offset);
+                for (size_t i = 0; i < bytes / 2; ++i) out[i * 2] = out[i * 2 + 1] = mono[i];
+                if (music_audio_write(out, bytes * 2) != ESP_OK) {
+                    stream->state.store(pet_audio::State::Failed); stream->aborted.store(true); stop();
+                } else {
+                    speech_offset += bytes;
+                    stream->played.store(speech_offset);
+                }
+            } else if (speech_offset == stream->total && stream->committed.load()) {
+                stream->state.store(pet_audio::State::Complete); stop();
+            }
+            vTaskDelay(pdMS_TO_TICKS(2));
         }
         if (file && !paused) {
             int result = pump();
@@ -507,9 +536,12 @@ esp_err_t music_player_start() {
         unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
     return ESP_OK;
 }
-bool music_player_speech(uint8_t *pcm, size_t bytes) {
-    Command c{MusicCommand::Play, 0, pcm, bytes};
-    return pcm && bytes && bytes % 4 == 0 && queue && xQueueSend(queue, &c, 0) == pdTRUE;
+bool music_player_stream(pet_audio::Stream *stream) {
+    if (!stream || !queue) return false;
+    stream->retain();
+    Command c{MusicCommand::Play, 0}; c.speech = stream;
+    if (xQueueSend(queue, &c, 0) == pdTRUE) return true;
+    stream->release(); return false;
 }
 bool music_player_request(MusicCommand command, int value) {
     Command c{command, value}; return queue && xQueueSend(queue, &c, 0) == pdTRUE;

@@ -56,6 +56,8 @@ def prepare(encoded):
     with Image.open(io.BytesIO(encoded)) as source:
         if source.format not in ("JPEG", "PNG") or max(source.size) > 4096 or source.width * source.height > 16000000:
             raise ValueError("封面格式或尺寸不支持")
+        # Reduce large covers before allocating rotated and RGBA copies.
+        source.thumbnail((768, 768), Image.Resampling.LANCZOS)
         source = ImageOps.exif_transpose(source).convert("RGBA")
         cover = ImageOps.fit(source, (216, 216), method=Image.Resampling.LANCZOS)
         dominant, accent = palette(cover)

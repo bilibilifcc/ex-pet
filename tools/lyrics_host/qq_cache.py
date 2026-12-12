@@ -14,7 +14,13 @@ import threading
 import time
 import unicodedata
 
-from languages import parse_lrc
+# Avoid running the Node decoder alongside a local voice synthesis process.
+decode_lock = threading.Lock()
+
+if __package__:
+    from .languages import parse_lrc
+else:
+    from languages import parse_lrc
 
 FILENAME = re.compile(r"^(.*?) - (.*?) - (\d+) - (.*?)_qm(?P<variant>Roma|ts)?\.qrc$", re.I)
 
@@ -55,24 +61,26 @@ def discover_directories():
 
 
 class QQMusicCache:
-    def __init__(self, directories=None):
+    def __init__(self, directories=None, recursive=False, scan_seconds=2):
+        self.recursive = recursive
+        self.scan_seconds = scan_seconds
         self.explicit_directories = directories
         self.lock = threading.RLock()
         self.directories = []
         self.entries = []
         self.decoded = {}
-        self.scanned_at = 0.0
+        self.scanned_at = float("-inf")
         self.last_error = ""
 
     def scan(self, force=False):
         with self.lock:
-            if not force and time.monotonic() - self.scanned_at < 2:
+            if not force and time.monotonic() - self.scanned_at < self.scan_seconds:
                 return
             self.directories = [pathlib.Path(p) for p in self.explicit_directories] if self.explicit_directories is not None else discover_directories()
             entries = []
             for directory in self.directories:
                 try:
-                    files = list(directory.iterdir())
+                    files = list(directory.rglob("*.qrc") if self.recursive else directory.glob("*.qrc"))
                 except OSError:
                     continue
                 for path in files:
@@ -140,13 +148,14 @@ class QQMusicCache:
                 else:
                     pending.append(item)
         if pending:
-            process = subprocess.run(
-                [node, str(pathlib.Path(__file__).with_name("decode_qrc.mjs"))],
-                input=json.dumps([path for item in pending for path in
-                                  ([item["cache_path"], item["translation_path"]] if item["translation_stamp"] != (0, 0) else [item["cache_path"]])], ensure_ascii=False),
-                encoding="utf-8", capture_output=True, timeout=25,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
+            with decode_lock:
+                process = subprocess.run(
+                    [node, str(pathlib.Path(__file__).with_name("decode_qrc.mjs"))],
+                    input=json.dumps([path for item in pending for path in
+                                      ([item["cache_path"], item["translation_path"]] if item["translation_stamp"] != (0, 0) else [item["cache_path"]])], ensure_ascii=False),
+                    encoding="utf-8", capture_output=True, timeout=25,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
             if process.returncode:
                 raise ValueError("本地 QRC 解码器运行失败：" + process.stderr[:200])
             outputs = {row["path"]: row for row in json.loads(process.stdout)}
@@ -164,6 +173,8 @@ class QQMusicCache:
                 item["qrc_lines"] = output.get("lines", [])
                 item["instrumental"] = not item["qrc_lines"] and any(t in output.get("lrc", "") for t in ("纯音乐", "Instrumental"))
                 with self.lock:
+                    if len(self.decoded) >= 8:
+                        self.decoded.pop(next(iter(self.decoded)))
                     self.decoded[(item["cache_path"], item["mtime_ns"], item["size"], item["translation_stamp"])] = copy.deepcopy(item)
                 result.append(item)
         order = {item["id"]: index for index, item in enumerate(candidates)}
