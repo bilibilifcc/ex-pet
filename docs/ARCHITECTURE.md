@@ -10,10 +10,10 @@
 | --- | --- |
 | `scripts/` | 构建、烧录、桌面同步、仿真和 SD 卡准备的 CMD 入口；从脚本位置定位工程根目录 |
 | `tools/lyrics_host/` | 读取 Windows 系统媒体会话、匹配 QQ 音乐本地缓存、解码 QRC、对齐翻译，提供本地 HTTP API |
-| `tools/gui.py`、`gui_worker.py` | PySide6 桌面助手；设备 WebSocket 地址输入、连接管理、语言／偏移设置和歌词预览 |
+| tools/native/main.cpp、tools/native_service.py | C++ Qt 界面通过私有进程管道复用无 Qt 依赖的同步、对话及设备服务 |
 | `tools/bridge.py`、`wire_protocol.py`、`websocket_transport.py` | 状态裁剪、时间轴标识、LYR1 编解码、二进制消息发送与响应确认；CLI 与 GUI 共用 |
 | `tools/board_artwork.py` | 下载本地封面，生成 P4 使用的封面、模糊背景与主题色 |
-| `main/` | 固件入口、AXS15260 显示与触摸适配、C5/Wi-Fi、WebSocket 歌词通信、封面接收、SD 卡与 MSC |
+| `main/` | 固件入口、AXS15260 显示与触摸适配、C5/Wi-Fi、WebSocket 歌词通信、封面接收、SD 卡与 Wi-Fi 文件管理 |
 | `common/` | 固件和仿真共用的 LVGL 界面、逐字时间计算、防回退、图像与块读写辅助逻辑 |
 | `components/esp_lcd_axs15260/` | 随仓库保存的屏幕和触摸底层驱动 |
 | `simulator/` | Windows 原生 LVGL 预览程序、WIC 图片解码和桌面显示适配 |
@@ -73,7 +73,7 @@ GUI 中的五行文字预览由 Qt 绘制；独立仿真运行原生 LVGL，可�
 
 IconPark来源SVG与Apache-2.0许可保存在 `assets/icons/iconpark/`，构建工具由锁文件固定依赖。SVG离线转为A8掩码，20816字节图像编入固件；运行期只做LVGL掩码染色，无需SVG库或SD素材更新。歌词仍接收和持有封面／背景资源以保留协议兼容，但只显示封面原图，停用彩色背景及动态取色。
 
-凭据在连接目标 SSID 并取得 IP 后才作为单个 NVS blob 保存；认证失败或25秒连接超时保留原保存记录，等待用户重新选择。启动优先读取有效 NVS，否则使用 SD `wifi.json`，两者通过相同规则校验。扫描超时为20秒，断线重连间隔5秒，正在扫描或等待 DHCP 时不重复发起连接。更改网络无需重新挂载 SD，保持 FAT 与 MSC 的独占边界。
+凭据在连接目标 SSID 并取得 IP 后才作为单个 NVS blob 保存；认证失败或25秒连接超时保留原保存记录，等待用户重新选择。启动优先读取有效 NVS，否则使用 SD `wifi.json`，两者通过相同规则校验。扫描超时为20秒，断线重连间隔5秒，正在扫描或等待 DHCP 时不重复发起连接。更改网络无需重新挂载 SD。
 
 ## 本地音乐数据流
 
@@ -113,38 +113,25 @@ LYR1 帧格式为 `LYR1` 魔数、4 字节小端正文长度、4 字节小端 CR
 
 每帧 LYR1 封装成一个完整 WebSocket 二进制消息，使用 TCP 流控，移除 USB 写入限速。确认超时从发送完成后计算；超时或网络异常会重连并重发时间轴。明确的 `ui_busy` 只稍后重试，保留连接。CRC 错误会重新寻找帧头，接收间隔超过 2 秒会清除未完整帧。网络可用而字体缺失时保留握手，但拒绝歌词与封面更新。设备在 `/health` 提供只读诊断，同一时刻由一个同步客户端控制。
 
-## SD 卡、内存与两路 USB
+## SD 卡与 Wi-Fi 文件服务
 
-```mermaid
-flowchart LR
-    SD[SD 卡 FAT32 字体] -->|开机挂载并读取| RAM[PSRAM 字体数据]
-    RAM --> Render[TinyTTF 动态字形渲染]
-    SD --> Player[保持本地挂载：音乐读取与上传]
-    Player --> Load[设置中确认 USB 文件模式]
-    Load --> Stop[停止播放并等待全部文件租约释放]
-    Stop --> Unmount[卸载本地 FAT]
-    Unmount --> MSC[独立 USB HS OTG MSC]
-    MSC <-->|独占访问 SD 块设备| PC[电脑复制字体]
-    PC --> Eject[安全弹出后重启加载]
-```
+在屏幕“设置 → 文件管理”开启 10 分钟远程管理。在新上位机填入设备 IP，点击“Wi-Fi 文件”，输入六位连接码并刷新。支持管理音乐、字体、桌宠和时钟资源目录。请在可信局域网使用，WebSocket 不加密。传输结束可立即在屏幕关闭授权。
 
-`app_main()` 的顺序为：初始化屏幕和 LVGL、挂接触摸 → 释放 C5 BOOT 并显式初始化 Hosted Slot 1／远程 Wi-Fi 驱动 → 读取 NVS 配网记录 → 挂载 SD Slot 0，读取两份字体及作为后备的 wifi.json → 创建歌词、设置、音乐、时钟和应用首页 → 启动无介质 MSC，保留本地 FAT 并启动音乐任务 → 启动 WebSocket HTTP 服务和 Wi-Fi STA，等待 DHCP 地址。字体缺失时自动将卡交给 USB 恢复。两份字体共 15,137,896 字节，常驻 32 MiB PSRAM；18/24/36/56/200px 字号共享字体源数据。封面和背景常驻约 162 KiB，切换时可能短暂保留两份。
-
-USB Serial/JTAG 仅用于烧录和诊断，Windows 上当前为 COM7；歌词数据已改走 WebSocket。独立 USB HS OTG 用于 MSC，正常启动报告无介质，设置中显式切换后才把整张 SD 卡交给电脑，不能与本地 FAT 同时挂载。播放、扫描与上传通过计数租约阻止交接时仍有文件访问。电脑安全弹出后可在设置中点击“退出 USB 文件模式”；退出请求与主机装入回调通过短临界区互斥，退出获准后拒绝新的介质访问，由TinyUSB任务在同步块传输结束后断开USB并重启恢复本地FAT。未收到安全弹出则拒绝退出。更新字体或首次配网 wifi.json 也通过此重启加载（已保存网络优先，运行中可在设置更换网络）。固件不自动格式化、不管理运行中的 SD 热插拔；缺卡时 MSC 报告无介质。
+音乐播放及文件操作均在板端持有 FAT 租约，重启前阻止新租约。USB Serial/JTAG 仅用于调试和烧录。
 
 ## 并发与所有权
 
 - 桌面 GUI 主线程只负责交互；`SyncWorker` 在 QThread 中读取 API、处理 WebSocket 及重试，媒体服务在独立 Python 进程中运行。启动器复用已有健康服务，仅回收自己创建的子进程。
 - 媒体服务异步轮询系统会话，后台线程匹配歌词；用歌曲 generation 避免迟到的歌词结果覆盖新歌，封面也校验歌曲身份。
 - P4 HTTP 服务任务接收 WebSocket、解码并检查请求，在 LVGL 锁内更新界面；LVGL 任务负责计时和渲染；离线监视任务只向 HTTP 服务任务投递检查，协议状态保持单线程访问。Wi-Fi 事件任务记录状态，独立网络任务串行处理扫描、连接、NVS 保存及重试，再持有 LVGL 锁更新设置页面。封面提交前完成长度／CRC 校验，在锁内替换后释放旧图。
-- 触摸通过中断唤醒任务并缓存坐标，LVGL 读取缓存。MSC 任务在 FAT 卸载后访问块设备；字体此时已在 PSRAM，不再随机读卡。
+- 触摸通过中断唤醒任务并缓存坐标，LVGL 读取缓存。字体常驻 PSRAM。
 
 ## 依赖与构建边界
 
 | 环境 | 依赖 | 声明／入口 |
 | --- | --- | --- |
-| P4 固件 | ESP-IDF 5.5.4、C/C++（C++17）、LVGL 9.5.0、esp_lvgl_port 2.7.2、TinyUSB 0.21.0~1、esp_hosted 2.12.9、esp_wifi_remote 1.6.1、esp_audio_codec 2.5.0、esp_codec_dev 1.6.2、IDF HTTP Server | `main/idf_component.yml`、`dependencies.lock`、`scripts/build.cmd` |
-| 桌面同步 | Python 3.11、websocket-client 1.8.0、PySide6 Essentials 6.8.3、Pillow 11.3.0、WinRT Python 3.2.1 系列 | `tools/requirements.txt`、`tools/lyrics_host/requirements.txt` |
+| P4 固件 | ESP-IDF 5.5.4、C/C++（C++17）、LVGL 9.5.0、esp_lvgl_port 2.7.2、esp_hosted 2.12.9、esp_wifi_remote 1.6.1、esp_audio_codec 2.5.0、esp_codec_dev 1.6.2、IDF HTTP Server | `main/idf_component.yml`、`dependencies.lock`、`scripts/build.cmd` |
+| 桌面同步 | MSVC 2019、Qt 5.15.2、Python 3.11、websocket-client、Pillow、Node.js |
 | QRC 解码 | PATH 中的 Node.js、随仓库保存的解码模块 | `tools/lyrics_host/decode_qrc.mjs` 及 `tools/lyrics_host/vendor/qrc/` |
 | Windows 仿真 | Visual Studio C++ 工具链、CMake、Ninja、Windows SDK/WIC、已有 LVGL 9.4 源码 | `simulator/CMakeLists.txt`、`scripts/preview.cmd` |
 | 字体生成／覆盖测试 | fonttools 4.67.0；指定 SHA-256 的 Noto Sans SC 源 TTF | `tools/requirements-fonts.txt`、`tools/build_fonts.py` |
@@ -165,7 +152,7 @@ ctest --test-dir simulator\build --output-on-failure
 .venv\Scripts\python.exe -m unittest discover -s tools\lyrics_host -v
 ```
 
-首次构建仿真可运行 `scripts\preview.cmd`。CTest 覆盖时间轴、防回退、协议、MSC 块操作、模糊与图片解码、调色板；Python 测试覆盖媒体 API、缓存与翻译、WebSocket 大包、重连和分片、GUI 生命周期与设置、字体资源。历史上板记录单独保存在 [VALIDATION.md](VALIDATION.md)，软件测试不代替实机显示和接线验收。
+首次构建仿真可运行 `scripts\preview.cmd`。CTest 覆盖时间轴、防回退、协议、模糊与图片解码、调色板；Python 测试覆盖媒体 API、缓存与翻译、WebSocket 大包、重连和分片、GUI 生命周期与设置、字体资源。历史上板记录单独保存在 [VALIDATION.md](VALIDATION.md)，软件测试不代替实机显示和接线验收。
 
 时钟采用独立的校时/持久化服务和风格渲染注册表，设置页选择通过队列异步保存，详见 [时钟应用](CLOCK.md)。
 

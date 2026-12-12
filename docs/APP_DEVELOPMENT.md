@@ -23,7 +23,7 @@ flowchart TD
 | `common/app_services.h` | Wi-Fi 命令、音乐／电池命令与快照、显示设置、时钟配置及启动资源引用 |
 | `common/monochrome_theme.h`、`app_icons.*` | 首页与设置的黑白灰主题、IconPark掩码图标；原 `app_theme.h` 继续用于音乐与时钟 |
 | `common/app_ui.cpp` | 启动器、电量及网络摘要；不再包含设置业务 |
-| `common/apps/settings_app.cpp` | Wi-Fi、密码键盘、时钟风格和 USB 文件模式 |
+| `common/apps/settings_app.cpp` | Wi-Fi、密码键盘、时钟风格和 Wi-Fi 文件管理 |
 | `common/lyrics_ui.cpp`、`music_ui.cpp`、`clock_ui.cpp` | 各自界面与显示状态；音乐解码等后台任务仍在 `main/` |
 
 ## 生命周期约定
@@ -43,7 +43,7 @@ flowchart TD
 1. 在 `common/apps/` 创建 `example_app.h/.cpp`，提供工厂及进入／离开接口。复用 `monochrome` 和现有字体，避免每个应用重复加载字体。
 2. 在 `apps/app_registry.cpp` 添加一项定义，在适配工厂里注入需要的服务。`available` 可选，用于资源或能力未就绪时禁用入口；当前首页只在启动时计算禁用状态，打开时管理器再次检查。
 3. 在 `main/CMakeLists.txt` 的 `SRCS` 加入源文件。首页会按登记顺序自动增加卡片，四列网格自动换行，更多应用向下滚动。
-4. 运行 `scripts\build.cmd`。本项目不执行仿真或自动界面测试；用户授权烧录后手动验收进入、右缘左滑返回、再次进入、后台任务及 USB 文件模式。
+4. 运行 `scripts\build.cmd`。本项目不执行仿真或自动界面测试；用户授权烧录后手动验收进入、右缘左滑返回、再次进入、后台任务及 Wi-Fi 文件管理。
 
 下面是界面模块的最小实现示例，头文件声明对应的三个函数即可：
 
@@ -80,7 +80,7 @@ void example_app_leave() { lv_timer_pause(timer); }
     example_app_create, example_app_enter, example_app_leave},
 ```
 
-现有 SD 字体未必包含新标题中的汉字；确认字库覆盖后再使用。应用需要 SD 读写时，使用 `storage_acquire()`／`storage_release()`，覆盖打开文件到关闭文件的整个区间。USB 模式下获取租约会失败，应显示不可用，禁止绕过租约直接读卡。字体及辉光管素材继续沿用启动加载到 PSRAM 的方式，本轮未更改资源格式。
+现有 SD 字体未必包含新标题中的汉字；确认字库覆盖后再使用。应用需要 SD 读写时，使用 `storage_acquire()`／`storage_release()`，覆盖打开文件到关闭文件的整个区间。系统停止时获取租约会失败，应显示不可用，禁止绕过租约直接读卡。字体及辉光管素材继续沿用启动加载到 PSRAM 的方式，本轮未更改资源格式。
 
 时钟设置通过装配层更新时钟配置：未打开时钟时只保存待用风格；已经创建时才更新界面。保存失败会恢复已确认风格，避免按需创建后丢失设置。
 
@@ -95,3 +95,5 @@ void example_app_leave() { lv_timer_pause(timer); }
 ## 产品界面文案
 
 界面只展示用户需要的信息、操作及必要的异常反馈。不要把实现细节、算法限制、开发说明、调试状态或教学小字放成常驻文案；这些内容写入开发文档或日志。不要显示“设置已保存”等正常成功提示。字段名称应准确且简短，例如用“目标电流”区分充电档位与实际测量，避免另加解释性页脚。与数据安全直接相关的操作确认仍须保留。
+
+系统电源动作使用 `AppServices.power`，共用类型位于 `common/system_power_state.h`；页面只能请求动作和读取快照，不能直接调用 `esp_restart` 或写 PMIC。音频工作任务串行停止播放、检查 SD 租约后执行。失败由快照返回，UI不等待I2C或重启完成。

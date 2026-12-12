@@ -3,6 +3,7 @@
 #include "music_state.h"
 #include "display_power_state.h"
 #include "battery_state.h"
+#include "system_power_state.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -33,4 +34,5 @@ struct AppServices {
     MusicActions music;
     DisplayPowerActions display;
     BatteryActions battery;
+    SystemPowerActions power;
 };

@@ -6,7 +6,6 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from PySide6.QtCore import QCoreApplication
 from gui_worker import BackendService, SyncWorker
 from wire_protocol import Decoder, encode
 
@@ -48,14 +47,9 @@ class Device:
 
 
 class GuiWorkerTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QCoreApplication.instance() or QCoreApplication([])
-
     def wait_for(self, condition, seconds=3):
         deadline = time.monotonic() + seconds
         while not condition() and time.monotonic() < deadline:
-            self.app.processEvents()
             time.sleep(0.005)
         self.assertTrue(condition(), "后台状态未在期限内到达")
 

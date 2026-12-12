@@ -91,7 +91,7 @@ static void reply(double sequence, bool ok, const char *error = "") {
     cJSON_AddNumberToObject(root, "psram_free", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     cJSON_AddNumberToObject(root, "internal_free", heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     cJSON_AddNumberToObject(root, "internal_largest", heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    cJSON_AddBoolToObject(root, "sd_usb_ready", storage_usb_ready());
+    cJSON_AddBoolToObject(root, "sd_ready", storage_local_ready());
     cJSON_AddNumberToObject(root, "sd_sectors", storage_sector_count());
     cJSON_AddStringToObject(root, "id", active_id.c_str());
     cJSON_AddStringToObject(root, "error", error);

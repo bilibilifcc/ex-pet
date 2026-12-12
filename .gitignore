@@ -8,3 +8,5 @@
 **/__pycache__/
 /tools/icon_assets/node_modules/
 /sdcard/wifi.json
+/build-host/
+/dist/

@@ -45,7 +45,7 @@ esp_err_t save_charge(int milliamps) {
     return ret;
 }
 
-esp_err_t read(uint8_t reg, uint8_t *data, size_t size) {
+esp_err_t read_register(uint8_t reg, uint8_t *data, size_t size) {
     return i2c_master_transmit_receive(device, &reg, 1, data, size, timeout_ms);
 }
 
@@ -53,19 +53,19 @@ esp_err_t apply_charge(int milliamps) {
     const int code = charge_code(milliamps);
     if (code < 0) return ESP_ERR_INVALID_ARG;
     uint8_t old, actual;
-    esp_err_t ret = read(0x62, &old, 1);
+    esp_err_t ret = read_register(0x62, &old, 1);
     if (ret != ESP_OK) return ret;
     // 只修改ICC低5位；不动充电电压、输入限流、温度保护或供电轨。
     uint8_t bytes[] = {0x62, uint8_t((old & 0xE0) | code)};
     ret = i2c_master_transmit(device, bytes, sizeof(bytes), timeout_ms);
-    if (ret == ESP_OK) ret = read(0x62, &actual, 1);
+    if (ret == ESP_OK) ret = read_register(0x62, &actual, 1);
     if (ret == ESP_OK && actual != bytes[1]) ret = ESP_ERR_INVALID_RESPONSE;
     return ret;
 }
 
 esp_err_t enable_bit(uint8_t reg, uint8_t bit) {
     uint8_t value;
-    esp_err_t ret = read(reg, &value, 1);
+    esp_err_t ret = read_register(reg, &value, 1);
     if (ret != ESP_OK || (value & bit)) return ret;
     uint8_t bytes[] = {reg, static_cast<uint8_t>(value | bit)};
     return i2c_master_transmit(device, bytes, sizeof(bytes), timeout_ms);
@@ -84,7 +84,7 @@ esp_err_t prepare() {
         if (ret != ESP_OK) return ret;
     }
     uint8_t id;
-    esp_err_t ret = read(0x03, &id, 1);
+    esp_err_t ret = read_register(0x03, &id, 1);
     if (ret != ESP_OK) return ret;
     if (id != 0x4A && id != 0x47) return ESP_ERR_NOT_SUPPORTED;
     // 仅使能电池检测、VBAT ADC 和电量计，保留其余位。
@@ -97,7 +97,7 @@ esp_err_t prepare() {
 
 esp_err_t sample(BatteryState &state) {
     uint8_t status[2];
-    esp_err_t ret = read(0x00, status, sizeof(status));
+    esp_err_t ret = read_register(0x00, status, sizeof(status));
     if (ret != ESP_OK) return ret;
     state.available = true;
     state.present = status[0] & (1U << 3);
@@ -107,8 +107,8 @@ esp_err_t sample(BatteryState &state) {
     state.input_limited = status[0] & 1U;
     state.charge_stage = status[1] & 7;
     uint8_t charge, input;
-    ret = read(0x62, &charge, 1);
-    if (ret == ESP_OK) ret = read(0x16, &input, 1);
+    ret = read_register(0x62, &charge, 1);
+    if (ret == ESP_OK) ret = read_register(0x16, &input, 1);
     if (ret != ESP_OK) return ret;
     state.charge_milliamps = decode_charge(charge);
     constexpr int limits[] = {100, 500, 900, 1000, 1500, 2000};
@@ -117,9 +117,9 @@ esp_err_t sample(BatteryState &state) {
     state.charging = ((status[1] >> 5) & 3) == 1;
     state.charged = state.usb_power && (status[1] & 7) == 4;
     uint8_t percent, voltage[2];
-    ret = read(0xA4, &percent, 1);
+    ret = read_register(0xA4, &percent, 1);
     // VBAT 高字节先读，低字节后读；13位，1mV/LSB。
-    if (ret == ESP_OK) ret = read(0x34, voltage, sizeof(voltage));
+    if (ret == ESP_OK) ret = read_register(0x34, voltage, sizeof(voltage));
     if (ret != ESP_OK) return ret;
     if (percent <= 100) state.percent = percent;
     int mv = ((voltage[0] & 0x1F) << 8) | voltage[1];
@@ -214,4 +214,19 @@ bool battery_configure(int milliamps) {
     view.applying = true;
     view.message.clear();
     return true;
+}
+
+esp_err_t battery_power_off() {
+    {
+        std::lock_guard<std::mutex> guard(state_lock);
+        if (!view.available || !device) return ESP_ERR_INVALID_STATE;
+    }
+    // AXP2101 datasheet 6.5.4.3: REG10H[0] requests software power-off.
+    // Read/modify/write preserves reset, PWRON and discharge configuration.
+    uint8_t value;
+    esp_err_t ret = read_register(0x10, &value, 1);
+    if (ret != ESP_OK) return ret;
+    uint8_t bytes[] = {0x10, uint8_t(value | 1U)};
+    ESP_LOGI(TAG, "用户请求 AXP2101 软件关机");
+    return i2c_master_transmit(device, bytes, sizeof(bytes), timeout_ms);
 }

@@ -1,9 +1,10 @@
 #include "music_player.h"
 #include "music_audio.h"
 #include "pet_audio_stream.h"
+#include "battery.h"
+#include "esp_system.h"
 #include "music_spectrum.h"
 #include "storage.h"
-#include "usb_msc.h"
 #include "esp_audio_simple_dec.h"
 #include "esp_audio_simple_dec_default.h"
 #include "esp_audio_dec_default.h"
@@ -30,7 +31,7 @@ namespace {
 MusicSpectrum analyzer;
 std::atomic<bool> spectrum_visible{false};
 bool spectrum_analyzing;
-struct Command { MusicCommand kind; int value; pet_audio::Stream *speech = nullptr; };
+struct Command { MusicCommand kind; int value; pet_audio::Stream *speech = nullptr; bool system_power = false; SystemPowerCommand power = SystemPowerCommand::Restart; };
 pet_audio::Stream *speech_stream;
 size_t speech_offset;
 struct Word { std::string text; uint32_t start, end; };
@@ -52,6 +53,7 @@ public:
 };
 std::mutex state_lock;
 MusicSnapshot state;
+SystemPowerState power_state;
 uint32_t spectrum_analyses, spectrum_analysis_us, spectrum_analysis_max_us;
 QueueHandle_t queue;
 TaskHandle_t worker_task;
@@ -120,7 +122,7 @@ void scan() {
     std::lock_guard<std::mutex> guard(state_lock);
     state.songs = std::move(songs); state.storage_ready = available;
     state.selected = selected; ++state.revision;
-    if (!available) state.message = "SD 卡不可用或正在 USB 文件模式";
+    if (!available) state.message = "SD 卡不可用";
     else if (state.songs.empty()) state.message = "暂无音乐，请通过上位机导入 MP3 / WAV";
     else if (!file) state.message = "请选择歌曲播放";
 }
@@ -276,7 +278,7 @@ bool start(int index) {
       state.position_ms = state.duration_ms = 0; state.duration_estimated = false; state.lyrics.fill("");
       state.message = "正在加载…"; ++state.track_revision; }
     lease = storage_acquire();
-    if (!lease) { message("SD 卡不可用或正在 USB 文件模式"); return false; }
+    if (!lease) { message("SD 卡不可用"); return false; }
     file = fopen(("/sdcard/musics/" + filename).c_str(), "rb");
     if (!file) { stop(); message("无法打开歌曲，请刷新列表"); return false; }
     setvbuf(file, nullptr, _IOFBF, 16384);
@@ -412,7 +414,35 @@ void seek(int fraction) {
     }
     paused = was_paused;
 }
+void power_command(SystemPowerCommand action) {
+    // All codec and playback file operations remain serialized in this worker.
+    stop();
+    esp_err_t ret = storage_begin_system_stop();
+    std::string error;
+    if (ret == ESP_ERR_INVALID_STATE) error = "系统正在停止";
+    else if (ret != ESP_OK) error = "文件正在传输，请完成后重试";
+    else {
+        if (action == SystemPowerCommand::Restart) {
+            ESP_LOGI("system_power", "用户请求重启，音频和本地存储访问已停止");
+            vTaskDelay(pdMS_TO_TICKS(150));
+            esp_restart();
+        }
+        ret = battery_power_off();
+        if (ret == ESP_OK) {
+            // Normally the PMIC removes power before this delay can finish.
+            vTaskDelay(pdMS_TO_TICKS(2000));
+            ret = ESP_ERR_TIMEOUT;
+            error = "关机指令已发送，但设备仍在运行";
+        } else error = "关机失败，请检查电源管理芯片后重试";
+        storage_cancel_system_stop();
+    }
+    ESP_LOGW("system_power", "%s (%s)", error.c_str(), esp_err_to_name(ret));
+    std::lock_guard<std::mutex> guard(state_lock);
+    power_state.pending = false;
+    power_state.message = error;
+}
 void command(const Command &c) {
+    if (c.system_power) { power_command(c.power); return; }
     if (c.speech) {
         stop();
         speech_stream = c.speech; speech_offset = 0;
@@ -438,15 +468,6 @@ void command(const Command &c) {
     else if (c.kind == MusicCommand::Volume) {
         int volume = std::clamp(c.value, 0, 100); music_audio_volume(volume);
         std::lock_guard<std::mutex> guard(state_lock); state.volume = volume;
-    } else if (c.kind == MusicCommand::Usb) {
-        stop();
-        auto ret = storage_export_usb();
-        scan();
-        message(ret == ESP_OK ? "USB 文件模式：电脑安全弹出后，点击退出恢复本地播放" : "文件正在传输，请等待完成后重试 USB 文件模式");
-    } else if (c.kind == MusicCommand::UsbExit) {
-        auto ret = usb_msc_request_exit();
-        message(ret == ESP_OK ? "正在退出 USB 文件模式，重启恢复本地播放…" :
-            ret == ESP_ERR_NOT_FINISHED ? "请先在电脑安全弹出 SD 卡，再点击退出 USB 文件模式" : "当前未处于 USB 文件模式");
     }
 }
 void worker(void *) {
@@ -536,6 +557,24 @@ esp_err_t music_player_start() {
         unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
     return ESP_OK;
 }
+bool music_player_request_power(SystemPowerCommand action) {
+    if (action != SystemPowerCommand::Restart && action != SystemPowerCommand::Shutdown) return false;
+    std::lock_guard<std::mutex> guard(state_lock);
+    if (!queue || power_state.pending) return false;
+    Command c{MusicCommand::Stop, 0}; c.system_power = true; c.power = action;
+    if (xQueueSend(queue, &c, 0) != pdTRUE) return false;
+    power_state.pending = true;
+    power_state.message.clear();
+    return true;
+}
+bool music_player_power_snapshot(SystemPowerState &snapshot) {
+    BatteryState battery;
+    battery_snapshot(battery);
+    std::lock_guard<std::mutex> guard(state_lock);
+    snapshot = power_state;
+    snapshot.shutdown_available = battery.available;
+    return true;
+}
 bool music_player_stream(pet_audio::Stream *stream) {
     if (!stream || !queue) return false;
     stream->retain();
@@ -548,7 +587,7 @@ bool music_player_request(MusicCommand command, int value) {
 }
 bool music_player_snapshot(MusicSnapshot &snapshot) {
     std::lock_guard<std::mutex> guard(state_lock);
-    snapshot = state; snapshot.usb_mode = storage_usb_ready(); return true;
+    snapshot = state; return true;
 }
 uint32_t music_player_stack_free() {
     return worker_task ? uxTaskGetStackHighWaterMark(worker_task) : 0;

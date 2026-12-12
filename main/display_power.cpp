@@ -1,4 +1,5 @@
 #include "display_power.h"
+#include "battery.h"
 #include "driver/ledc.h"
 #include "esp_timer.h"
 #include "esp_log.h"
@@ -24,13 +25,13 @@ std::atomic<bool> dimmed{false}, screen_off{false};
 void (*display_visibility)(bool);
 uint32_t now_ms() { return uint32_t(esp_timer_get_time() / 1000); }
 bool valid(const DisplayPowerSettings &s) {
-    return s.brightness >= 10 && s.brightness <= 100 && s.dim_seconds <= 3600 && s.off_seconds <= 3600;
+    return s.brightness >= 10 && s.brightness <= 100 && s.dim_seconds <= 3600 && s.off_seconds <= 3600 && s.awake_on_usb <= 1;
 }
 esp_err_t save(const DisplayPowerSettings &settings) {
     nvs_handle_t handle;
     esp_err_t result = nvs_open("tick_display", NVS_READWRITE, &handle);
     if (result != ESP_OK) return result;
-    result = nvs_set_blob(handle, "settings_v1", &settings, sizeof(settings));
+    result = nvs_set_blob(handle, "settings_v2", &settings, sizeof(settings));
     if (result == ESP_OK) result = nvs_commit(handle);
     nvs_close(handle);
     return result;
@@ -53,13 +54,19 @@ void worker(void *) {
     uint32_t save_at = 0;
     bool dirty = false;
     int previous = -1;
+    bool held = false;
     for (;;) {
         DisplayPowerSettings next;
         if (xQueueReceive(requests, &next, 0) == pdTRUE) {
             settings = next; dirty = true; save_at = now_ms() + 750;
             activity_ms.store(now_ms());
         }
-        const uint32_t idle = now_ms() - activity_ms.load();
+        BatteryState power;
+        const bool powered = settings.awake_on_usb && battery_snapshot(power) && power.available && power.usb_power;
+        if (held && !powered) activity_ms.store(now_ms());
+        held = powered;
+        const auto last = activity_ms.load();
+        const uint32_t idle = held ? 0 : now_ms() - last;
         const bool off = settings.off_seconds && idle >= settings.off_seconds * 1000;
         const bool dim = !off && settings.dim_seconds && idle >= settings.dim_seconds * 1000;
         int brightness = off ? 0 : dim ? std::min<uint32_t>(5, settings.brightness) : settings.brightness;
@@ -102,8 +109,17 @@ esp_err_t display_power_start(gpio_num_t backlight, void (*visibility)(bool)) {
     if (nvs_open("tick_display", NVS_READONLY, &handle) == ESP_OK) {
         DisplayPowerSettings stored;
         size_t size = sizeof(stored);
-        if (nvs_get_blob(handle, "settings_v1", &stored, &size) == ESP_OK && size == sizeof(stored) && valid(stored))
+        const auto result = nvs_get_blob(handle, "settings_v2", &stored, &size);
+        if (result == ESP_OK && size == sizeof(stored) && valid(stored)) {
             initial = stored;
+        } else if (result == ESP_ERR_NVS_NOT_FOUND) {
+            uint32_t old[3]{};
+            size = sizeof(old);
+            if (nvs_get_blob(handle, "settings_v1", old, &size) == ESP_OK && size == sizeof(old)) {
+                DisplayPowerSettings migrated{old[0], old[1], old[2], 0};
+                if (valid(migrated)) initial = migrated;
+            }
+        }
         nvs_close(handle);
     }
     { std::lock_guard<std::mutex> guard(lock); view.settings = initial; }

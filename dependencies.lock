@@ -87,22 +87,6 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 1.6.1
-  espressif/tinyusb:
-    component_hash: a72b7d67472914ab76309340fd50d578b31e310963d45ad0f81144bde3314752
-    dependencies:
-    - name: idf
-      require: private
-      version: '>=5.0'
-    source:
-      registry_url: https://components.espressif.com/
-      type: service
-    targets:
-    - esp32s2
-    - esp32s3
-    - esp32p4
-    - esp32h4
-    - esp32s31
-    version: 0.21.0~1
   espressif/wifi_remote_over_eppp:
     component_hash: 1fd6968af20f0b19e421f6b519b0a8caf81d689afc3783b564c28559e45f66ef
     dependencies:
@@ -134,9 +118,8 @@ direct_dependencies:
 - espressif/esp_hosted
 - espressif/esp_lvgl_port
 - espressif/esp_wifi_remote
-- espressif/tinyusb
 - idf
 - lvgl/lvgl
-manifest_hash: 2f43daf7479c239f7b47b21033a18eea8218b7d0ac93155edddbdfdbe1972b4d
+manifest_hash: 6c3f6d0fae3d620484136487910f22b10380f129e564fb75282b13e5d6f93b9a
 target: esp32p4
 version: 2.0.0

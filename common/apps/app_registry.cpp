@@ -15,7 +15,7 @@ lv_obj_t *music() { music_ui_create(services.music); return music_ui_screen(); }
 lv_obj_t *clock() { clock_ui_create(services.clock); return clock_ui_screen(); }
 
 const AppDefinition definitions[] = {
-    {"settings", "设置", "Settings", AppIcon::Settings, "Wi-Fi / 时钟 / USB", "Wi-Fi / Clock / USB",
+    {"settings", "设置", "Settings", AppIcon::Settings, "Wi-Fi / 时钟 / 文件", "Wi-Fi / Clock / Files",
         settings, settings_app_enter, settings_app_leave},
     {"lyrics", "歌词", "Lyrics", AppIcon::Lyrics, "上位机实时同步", "Live lyrics",
         lyrics, lyrics_enter, lyrics_leave, lyrics_ready},

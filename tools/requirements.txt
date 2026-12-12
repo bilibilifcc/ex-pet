@@ -1,7 +1,5 @@
 -r lyrics_host/requirements.txt
 websocket-client==1.8.0
-PySide6==6.8.3
 httpx>=0.27,<1
 keyring>=24,<26
-scipy>=1.11,<2
 Pillow==11.3.0

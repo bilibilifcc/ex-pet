@@ -1,3 +1,6 @@
+#include "file_access.h"
+#include <dirent.h>
+#include <cerrno>
 #include "music_transfer.h"
 #include "music_player.h"
 #include "storage.h"
@@ -20,6 +23,7 @@
 namespace {
 struct Session {
     int fd = -1;
+    uint32_t access = 0;
     lyrics_wire::Decoder decoder;
     FILE *file = nullptr;
     bool lease = false;
@@ -55,24 +59,106 @@ bool number(const cJSON *obj, const char *key, size_t &value, size_t maximum) {
     if (!cJSON_IsNumber(v) || !std::isfinite(v->valuedouble) || v->valuedouble < 0 || v->valuedouble > maximum || floor(v->valuedouble) != v->valuedouble) return false;
     value = v->valuedouble; return true;
 }
-const char *receive(Session &s, const cJSON *root) {
+// FATFS_FS_LOCK protects open files, including paused tracks, from rename/unlink.
+static_assert(CONFIG_FATFS_FS_LOCK >= 5, "Open SD files require FatFs locking");
+bool folder_ok(const std::string &folder) {
+    return folder == "musics" || folder == "fonts" || folder == "pet" || folder == "clocks/nixie";
+}
+bool allowed(const std::string &folder, const std::string &name) {
+    if (folder == "musics") return name_valid(name);
+    if (name.empty() || name.size() > 200 || name[0] == '.' || name.back() == '.' || name.back() == ' ') return false;
+    for (unsigned char c : name) if (c < 32 || strchr("/\\:*?\"<>|", c)) return false;
+    return folder_ok(folder);
+}
+struct CardLease {
+    bool held = storage_acquire();
+    ~CardLease() { if (held) storage_release(); }
+};
+const char *manage(const cJSON *root, cJSON *out, const std::string &folder) {
+    CardLease lease;
+    if (!lease.held) return "sd_unavailable";
+    std::string dir = "/sdcard/" + folder, type = string(root, "type");
+    if (type == "file_list") {
+        size_t skip;
+        if (!number(root, "start", skip, 100000)) return "invalid_page";
+        auto *files = cJSON_AddArrayToObject(out, "files");
+        DIR *d = opendir(dir.c_str());
+        if (!d) return errno == ENOENT ? nullptr : "sd_read_failed";
+        unsigned count = 0;
+        while (auto *entry = readdir(d)) {
+            std::string name(entry->d_name);
+            if (!allowed(folder, name) || entry->d_type == DT_DIR) continue;
+            if (skip) { --skip; continue; }
+            if (count == 32) { cJSON_AddTrueToObject(out, "more"); break; }
+            cJSON_AddItemToArray(files, cJSON_CreateString(name.c_str()));
+            ++count;
+        }
+        closedir(d);
+        return nullptr;
+    }
+    std::string name = string(root, "name");
+    if (!allowed(folder, name)) return "invalid_file";
+    const auto path = dir + "/" + name;
+    struct stat st;
+    if (stat(path.c_str(), &st) || !S_ISREG(st.st_mode)) return "missing_file";
+    if (type == "file_read") {
+        size_t offset;
+        if (st.st_size < 0 || st.st_size > 512 * 1024 * 1024 ||
+            !number(root, "offset", offset, st.st_size)) return "invalid_offset";
+        FILE *f = fopen(path.c_str(), "rb");
+        if (!f) return "file_busy";
+        size_t n = std::min<size_t>(12288, st.st_size - offset);
+        std::vector<unsigned char> raw(n + 1), b64((n+2)/3*4+1);
+        bool ok = !fseek(f, offset, SEEK_SET) && fread(raw.data(), 1, n, f) == n;
+        fclose(f);
+        size_t len;
+        if (!ok || mbedtls_base64_encode(b64.data(), b64.size(), &len, raw.data(), n)) return "sd_read_failed";
+        cJSON_AddStringToObject(out, "data", reinterpret_cast<char *>(b64.data()));
+        cJSON_AddNumberToObject(out, "size", st.st_size);
+        return nullptr;
+    }
+    if (type == "file_rename") {
+        std::string target = string(root, "target");
+        if (!allowed(folder, target)) return "invalid_file";
+        auto dest = dir + "/" + target;
+        if (!stat(dest.c_str(), &st)) return "file_exists";
+        if (rename(path.c_str(), dest.c_str())) return "file_busy";
+    } else if (type == "file_remove") {
+        if (unlink(path.c_str())) return "file_busy";
+    } else return "unknown_type";
+    if (folder == "musics") music_player_request(MusicCommand::Scan);
+    return nullptr;
+}
+const char *receive(Session &s, const cJSON *root, cJSON *out) {
     const char *type = string(root, "type");
     if (!strcmp(type, "hello")) return nullptr;
     if (!strcmp(type, "music_abort")) { s.abort(); return nullptr; }
+    if (!strcmp(type, "file_auth")) {
+        size_t pin;
+        if (!number(root, "pin", pin, 999999) || !file_access::accept(pin)) return "access_denied";
+        s.access = pin;
+        return nullptr;
+    }
+    if (!s.access || s.access != file_access::code()) { s.abort(); return "access_denied"; }
+    const std::string folder = string(root, "folder");
+    if (strncmp(type, "file_", 5) == 0)
+        return folder_ok(folder) ? manage(root, out, folder) : "invalid_folder";
     if (!strcmp(type, "music_begin")) {
         if (s.file) return "upload_active";
         std::string name = string(root, "name"), hash = string(root, "sha256"); size_t size;
-        if (!name_valid(name) || !number(root, "size", size, 512 * 1024 * 1024) || !size || hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos) return "invalid_file";
-        auto ext = name.substr(name.find_last_of('.'));
-        if ((ext == ".lrc" || ext == ".json") && size > 512 * 1024) return "lyrics_too_large";
-        s.lease = storage_acquire(); if (!s.lease) return "sd_unavailable_or_usb_mode";
-        mkdir("/sdcard/musics", 0775);
-        s.destination = "/sdcard/musics/" + name;
+        if (!allowed(folder, name) || !number(root, "size", size, 512 * 1024 * 1024) || !size || hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos) return "invalid_file";
+        auto ext = name.substr(name.find_last_of('.') + 1);
+        if (folder == "musics" && (ext == "lrc" || ext == "json") && size > 512 * 1024) return "lyrics_too_large";
+        s.lease = storage_acquire(); if (!s.lease) return "sd_unavailable";
+        const std::string dir = "/sdcard/" + folder;
+        if (folder == "clocks/nixie") mkdir("/sdcard/clocks", 0775);
+        mkdir(dir.c_str(), 0775);
+        s.destination = dir + "/" + name;
         struct stat info;
         if (stat(s.destination.c_str(), &info) == 0) { s.abort(); return "file_exists"; }
         // 同名上传互斥，目标在 SHA 校验前永远不会进入歌曲列表。
-        for (auto *other : sessions) if (other != &s && other->lease && other->destination == s.destination) { s.abort(); return "file_busy"; }
-        s.temporary = "/sdcard/musics/.upload-" + std::to_string(s.fd) + ".part";
+        for (auto *other : sessions) if (other != &s && other->lease && !strcasecmp(other->destination.c_str(), s.destination.c_str())) { s.abort(); return "file_busy"; }
+        s.temporary = dir + "/.upload-" + std::to_string(s.fd) + ".part";
         s.file = fopen(s.temporary.c_str(), "wb");
         if (!s.file) { s.abort(); return "sd_write_failed"; }
         s.size = size; s.written = 0; s.expected_hash = hash; s.touched = esp_timer_get_time();
@@ -100,8 +186,8 @@ const char *receive(Session &s, const cJSON *root) {
         s.file = nullptr;
         struct stat info;
         if (!flushed || stat(s.destination.c_str(), &info) == 0 || rename(s.temporary.c_str(), s.destination.c_str())) { s.abort(); return "commit_failed"; }
+        if (s.destination.find("/sdcard/musics/") == 0) music_player_request(MusicCommand::Scan);
         s.temporary.clear(); s.abort();
-        music_player_request(MusicCommand::Scan);
         return nullptr;
     }
     return "unknown_type";
@@ -131,10 +217,11 @@ esp_err_t handler(httpd_req_t *req) {
         auto *root = cJSON_ParseWithLengthOpts(json.c_str(), json.size() + 1, nullptr, true);
         size_t seq, version;
         if (!root || !number(root, "v", version, 1) || version != 1 || !number(root, "seq", seq, 2147483647)) { cJSON_Delete(root); return; }
-        const char *error = receive(*s, root);
-        auto *reply = cJSON_CreateObject(); cJSON_AddNumberToObject(reply, "v", 1); cJSON_AddNumberToObject(reply, "seq", seq);
+        auto *reply = cJSON_CreateObject();
+        const char *error = receive(*s, root, reply);
+        cJSON_AddNumberToObject(reply, "v", 1); cJSON_AddNumberToObject(reply, "seq", seq);
         cJSON_AddStringToObject(reply, "service", "LyricsP4"); cJSON_AddBoolToObject(reply, "ok", !error);
-        cJSON_AddStringToObject(reply, "error", error ? error : ""); cJSON_AddStringToObject(reply, "music_capability", "sd_music_v1");
+        cJSON_AddStringToObject(reply, "error", error ? error : ""); cJSON_AddStringToObject(reply, "music_capability", "sd_files_v2");
         cJSON_AddNumberToObject(reply, "offset", s->written);
         auto *encoded = cJSON_PrintUnformatted(reply);
         if (encoded) {

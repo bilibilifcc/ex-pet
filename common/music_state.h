@@ -5,7 +5,7 @@
 #include <cstdint>
 
 struct MusicSnapshot {
-    bool storage_ready = false, playing = false, usb_mode = false;
+    bool storage_ready = false, playing = false;
     int selected = -1;
     uint32_t revision = 0, track_revision = 0;
     uint32_t position_ms = 0, duration_ms = 0;
@@ -18,7 +18,7 @@ struct MusicSnapshot {
     float word_progress = -1;
     std::array<uint8_t, 32> spectrum{};
 };
-enum class MusicCommand { Play, Toggle, Previous, Next, Seek, Scan, Usb, Volume, UsbExit, Stop };
+enum class MusicCommand { Play, Toggle, Previous, Next, Seek, Scan, Volume, Stop };
 struct MusicSpectrumSnapshot {
     bool playing = false;
     uint32_t track_revision = 0;

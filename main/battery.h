@@ -6,3 +6,5 @@
 esp_err_t battery_start();
 bool battery_snapshot(BatteryState &state);
 bool battery_configure(int milliamps);
+// Explicit user-requested PMIC software power-off; no supply rail reconfiguration.
+esp_err_t battery_power_off();

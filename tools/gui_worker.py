@@ -6,7 +6,6 @@ import time
 import json
 import urllib.request
 
-from PySide6.QtCore import QThread, Signal
 from websocket_transport import WebSocketPort, normalize_url
 from bridge import Link, BoardBusy, compact_state, get_source
 from run_host import healthy
@@ -57,11 +56,7 @@ class BackendService:
             self.server = None
 
 
-class SyncWorker(QThread):
-    snapshot = Signal(object)
-    connection_changed = Signal(str, str)
-    log_message = Signal(str)
-
+class SyncLoop:
     def __init__(self):
         super().__init__()
         self.stopped = threading.Event()
@@ -202,3 +197,29 @@ class SyncWorker(QThread):
             if port is not None:
                 port.close()
             service.close()
+
+
+class Event:
+    """Small synchronous notification interface for the background service."""
+    def __init__(self):
+        self.handlers = []
+
+    def connect(self, handler):
+        self.handlers.append(handler)
+
+    def emit(self, *args):
+        for handler in self.handlers:
+            handler(*args)
+
+
+class SyncWorker(SyncLoop, threading.Thread):
+    def __init__(self):
+        super().__init__()
+        self.daemon = True
+        self.snapshot = Event()
+        self.connection_changed = Event()
+        self.log_message = Event()
+
+    def wait(self, ms):
+        self.join(ms / 1000)
+        return not self.is_alive()

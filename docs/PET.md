@@ -4,23 +4,11 @@
 
 ## CPU 语音和资源测试
 
-本机默认使用 `D:\Codes\YuesheFeiTTS\cpu_lite` 中的月社妃模型，保留原始训练权重。运行需要支持 AVX-512 的 CPU、生成好的权重文件和原日语 Python 环境。生成过程按层读取权重，分块解码，不预热 CUDA 服务。没有安装整个 cpu_lite 目录或显式设置 `YUESHEFEI_TTS_ENGINE=original` 时会用原服务，此路径不满足 200 MB 目标。打包和重新编译见 cpu_lite/README.md。
+本机默认使用 `D:\Codes\YuesheFeiTTS\cpu_lite` 中的月社妃模型，保留原始训练权重。引擎根据 CPU 和系统支持自动选择 AVX-512、AVX2 或 SSE2。运行需要 x64 处理器、生成好的权重文件和原日语 Python 环境。生成过程按层读取权重，分块解码，不预热 CUDA 服务。没有安装整个 cpu_lite 目录或显式设置 `YUESHEFEI_TTS_ENGINE=original` 时会用原服务，此路径不满足 200 MB 目标。打包和重新编译见 cpu_lite/README.md。
 
-在 lyrics-p4 目录用装有 psutil 和 pywin32 的 Python 运行以下两条命令。测试会临时打开同步助手、桌宠、聊天框和设置窗口，使用临时配置，启动本机 18765 媒体服务。第一条测试电脑静音播放，第二条生成下位机 PCM，不连接真实设备。
+从工程根目录执行 scripts\build-host.cmd 构建 C++ Qt 桌面端。脚本使用本机 VS 2019 Build Tools 和 D:\anaconda\Library 的 Qt 5.15.2。界面与后台用私有 JSON 行管道通信。需要同级的桌宠工程和 CPU 引擎。当前为本机可运行版，尚无独立安装包。
 
-```powershell
-D:\anaconda\python.exe tools/check_tts_memory.py
-D:\anaconda\python.exe tools/check_tts_memory.py --board
-```
-
-2026-12-12 本机连续合成 17、36、66、198 字日语的复测结果如下。秒数从发起合成到整句 WAV 就绪，包含前端进程启动，未计聊天模型回复和传输耗时。
-
-| 输出 | 进程树工作集峰值 | 17 字 | 36 字 | 66 字 | 198 字 |
-| --- | --- | --- | --- | --- | --- |
-| 电脑 | 191.52 MB | 1.24 s | 2.05 s | 3.64 s | 11.67 s |
-| 设备格式 | 178.46 MB | 1.32 s | 2.44 s | 4.16 s | 12.71 s |
-
-每轮按约 10 ms 间隔采样 GUI 和所有子进程的工作集之和，按约 180 ms 间隔检查专用显存，两轮均未检测到专用显存分配。1 MB 按 100 万字节计算。未计系统可回收文件缓存、外部已有服务及独立监测程序。另一次电脑测试的 66 字用时为 5.79 s。冷启动、系统负载、历史聊天记录和大封面等会影响结果，采样不能证明任意负载均低于 200 MB。
+执行 D:\anaconda\python.exe tools/check_tts_memory.py 可在临时设置下同时打开各窗口并静音生成四句日语。此测试不调用在线对话，不写真实设备。2026-12-12 本机末轮采样观察到进程树峰值 178.43 MB，未观察到独显分配。17、36、66、198 字整句耗时分别约 1.34、2.38、4.09、12.80 秒。工作集按约 10 ms 间隔采样，专用显存按约 180 ms 检查，不含系统文件缓存。采样不代表所有负载上限。
 
 ## 使用
 
@@ -28,7 +16,7 @@ D:\anaconda\python.exe tools/check_tts_memory.py --board
 2. 将本工程 `sdcard/pet` 复制到 SD 卡根目录。也可运行 `python tools/copy_assets.py G:\`（将 G 替换为实际卡盘符，会同时校验字体、时钟和桌宠资源）。必须安全弹出后重启设备；资源复制与固件烧录是两项独立操作。
 3. 使用新版固件，在首页打开“桌宠”。设备和电脑连接同一局域网。
 4. 双击 `scripts/启动歌词同步.cmd`，通过“桌宠对话”打开聊天。助手和桌宠共用一个托盘图标。从任一窗口打开设置均可调整歌词与同步、外观与显示、对话与语音和主动搭话。取消“启动时显示桌宠”后，下次启动先打开助手，手动显示桌宠后再启用主动搭话定时器。
-5. 桌宠使用助手里保存的屏幕地址，地址为空时在电脑播放。更换地址后点击“连接屏幕”或“桌宠对话”更新桌宠输出。歌词和桌宠各自连接，断开歌词同步后桌宠仍可使用。
+5. 桌宠使用助手里保存的屏幕地址，地址为空时在电脑播放。更换地址后完成地址编辑后更新桌宠输出。歌词和桌宠各自连接，断开歌词同步后桌宠仍可使用。
 6. 最小化或关闭助手窗口会收进托盘，后台继续同步。“全部收起”同时隐藏两个窗口，单击托盘图标恢复。右键托盘或桌宠选择“退出”可结束整个程序。下位机台词自动换行，超过显示区域时可上下滑动，新台词从头显示。
 
 若原桌宠已经单独运行，助手会唤起已有窗口。要让它跟随助手切换地址，请先在托盘退出原桌宠，再点“桌宠对话”。独立启动仍可用 `scripts\start_pet.cmd 设备IP`。
@@ -39,7 +27,7 @@ D:\anaconda\python.exe tools/check_tts_memory.py --board
 
 以原项目月社妃立绘为人物身份参考，用户示例仅用于 Q 版比例和画风。七种情绪依次为 neutral、happy、smug、shy、angry、sad、surprised。原版立绘保留，电脑优先选择新增的 `assets/character_chibi`。
 
-`assets/pet` 保存生成原图、提示词及 PNG 资源；`tools/build_pet_assets.py`（依赖 `tools/requirements-pet.txt`）将4列2行的透明图集拆成七张 PNG，并打包成设备的 `sdcard/pet/yueshefei.bin`。PET1 文件：4 字节 magic、32 位小端 payload 长度、CRC32；正文为七张 320×480 BGRA（对应 LVGL ARGB8888 小端）图。固件校验完整文件后载入 PSRAM，并释放 SD 租约，USB 文件共享仍沿用原有互斥机制。缺资源时显示复制提示。
+`assets/pet` 保存生成原图、提示词及 PNG 资源；`tools/build_pet_assets.py`（依赖 `tools/requirements-pet.txt`）将4列2行的透明图集拆成七张 PNG，并打包成设备的 `sdcard/pet/yueshefei.bin`。PET1 文件：4 字节 magic、32 位小端 payload 长度、CRC32；正文为七张 320×480 BGRA（对应 LVGL ARGB8888 小端）图。固件校验完整文件后载入 PSRAM，并释放 SD 租约。资源通过 Wi-Fi 文件管理更新。缺资源时显示复制提示。
 
 ## 通信
 

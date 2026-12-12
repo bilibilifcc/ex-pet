@@ -1,5 +1,6 @@
 """只读解码本地 QRC，导出开发板使用的逐字 JSON，不修改 QQ 缓存。"""
 import hashlib
+import os
 import json
 from pathlib import Path
 import re
@@ -90,7 +91,10 @@ def convert_qrc(path, stem=None, output_root=None, stopped=None):
     payload = json.dumps({"lines": lines}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(payload) > JSON_LIMIT:
         raise ValueError("转换后的歌词超过开发板512 KiB限制")
-    directory = Path(output_root or ROOT / ".cache/music-import") / digest.hexdigest()[:24]
+    cache = ROOT / ".cache/music-import"
+    if (ROOT / "bin/qt.conf").is_file():
+        cache = Path(os.getenv("LOCALAPPDATA") or Path.home()) / "LyricsScreen/music-import"
+    directory = Path(output_root or cache) / digest.hexdigest()[:24]
     directory.mkdir(parents=True, exist_ok=True)
     destination = directory / (target + ".json")
     temporary = None

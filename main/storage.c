@@ -18,13 +18,13 @@ static sd_pwr_ctrl_handle_t power;
 static BYTE drive = FF_DRV_NOT_USED;
 static char drive_path[8];
 static atomic_bool fs_mounted;
-static atomic_bool exported;
 static unsigned leases;
+static bool system_stopping;
 static portMUX_TYPE ownership = portMUX_INITIALIZER_UNLOCKED;
 
 bool storage_acquire(void) {
     portENTER_CRITICAL(&ownership);
-    bool ok = fs_mounted && !exported;
+    bool ok = fs_mounted && !system_stopping;
     if (ok) ++leases;
     portEXIT_CRITICAL(&ownership);
     return ok;
@@ -36,7 +36,7 @@ void storage_release(void) {
 }
 bool storage_local_ready(void) {
     portENTER_CRITICAL(&ownership);
-    bool ok = fs_mounted && !exported;
+    bool ok = fs_mounted && !system_stopping;
     portEXIT_CRITICAL(&ownership);
     return ok;
 }
@@ -67,7 +67,7 @@ esp_err_t storage_mount(void)
     ret = sdmmc_card_init(&host, &card_data);
     if (ret != ESP_OK) goto fail;
     card = &card_data;
-    // 先初始化原始块设备，再挂文件系统。即使卡上不是 FAT，也可通过 MSC 交给电脑。
+    // 先初始化原始块设备，再挂文件系统。
     ret = ff_diskio_get_drive(&drive);
     if (ret != ESP_OK) return ret;
     snprintf(drive_path, sizeof(drive_path), "%u:", (unsigned)drive);
@@ -86,7 +86,7 @@ esp_err_t storage_mount(void)
         esp_vfs_fat_unregister_path("/sdcard");
         ff_diskio_unregister(drive);
         drive = FF_DRV_NOT_USED;
-        ESP_LOGW(TAG, "内存卡文件系统不可读（FAT 返回 %d），保持原始数据供 USB 访问", result);
+        ESP_LOGW(TAG, "内存卡文件系统不可读（FAT 返回 %d），保留原始数据，不自动格式化", result);
         return ESP_FAIL;
     }
     fs_mounted = true;
@@ -100,45 +100,22 @@ fail:
     return ret;
 }
 
-esp_err_t storage_export_usb(void)
-{
-    if (!card) return ESP_ERR_NOT_FOUND;
+esp_err_t storage_begin_system_stop(void) {
     portENTER_CRITICAL(&ownership);
-    bool busy = leases != 0;
-    if (!busy) exported = true;
+    esp_err_t ret = leases ? ESP_ERR_NOT_FINISHED : system_stopping ? ESP_ERR_INVALID_STATE : ESP_OK;
+    if (ret == ESP_OK) system_stopping = true;
     portEXIT_CRITICAL(&ownership);
-    if (busy) return ESP_ERR_INVALID_STATE;
-    if (fs_mounted) {
-        // 所有字体文件此时已关闭。撤销本地 FAT 挂载后才允许 USB 原始块访问。
-        if (f_mount(NULL, drive_path, 0) != FR_OK) { exported = false; return ESP_FAIL; }
-        esp_err_t ret = esp_vfs_fat_unregister_path("/sdcard");
-        if (ret != ESP_OK) return ret; // FAT 已卸载，保持禁止本地访问。
-        ff_diskio_unregister(drive);
-        drive = FF_DRV_NOT_USED;
-        fs_mounted = false;
-    }
-    exported = true;
-    ESP_LOGI(TAG, "内存卡已独占交给 USB；复制并安全弹出后重启以加载新字体");
-    return ESP_OK;
+    return ret;
 }
-bool storage_usb_ready(void) { return card && exported && !fs_mounted; }
+void storage_cancel_system_stop(void) {
+    portENTER_CRITICAL(&ownership);
+    system_stopping = false;
+    portEXIT_CRITICAL(&ownership);
+}
 unsigned int storage_sector_count(void) { return card ? card->csd.capacity : 0; }
-unsigned int storage_sector_size(void) { return card ? card->csd.sector_size : 512; }
-static bool valid_range(unsigned int sector, unsigned int count) {
-    return storage_usb_ready() && count && sector < storage_sector_count() && count <= storage_sector_count() - sector;
-}
-esp_err_t storage_read_sectors(void *buffer, unsigned int sector, unsigned int count) {
-    if (!valid_range(sector, count)) return ESP_ERR_INVALID_ARG;
-    return sdmmc_read_sectors(card, buffer, sector, count);
-}
-esp_err_t storage_write_sectors(const void *buffer, unsigned int sector, unsigned int count) {
-    if (!valid_range(sector, count)) return ESP_ERR_INVALID_ARG;
-    return sdmmc_write_sectors(card, buffer, sector, count);
-}
-
 void *storage_load_font(const char *name, size_t *size)
 {
-    if (!fs_mounted || exported) return NULL;
+    if (!fs_mounted) return NULL;
     char path[96];
     snprintf(path, sizeof(path), "/sdcard/fonts/%s", name);
     FILE *file = fopen(path, "rb");

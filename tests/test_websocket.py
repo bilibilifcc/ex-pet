@@ -122,9 +122,7 @@ class WebSocketTests(unittest.TestCase):
                 Link(connection).exchange({"type": "hello"})
 
     def test_gui_worker_uses_real_websocket(self):
-        from PySide6.QtCore import QCoreApplication
         from gui_worker import SyncWorker
-        app = QCoreApplication.instance() or QCoreApplication([])
         received = []
         def handle(socket):
             decoder = Decoder()
@@ -142,7 +140,6 @@ class WebSocketTests(unittest.TestCase):
             try:
                 deadline = time.monotonic() + 3
                 while not any(item["type"] == "sync" for item in received) and time.monotonic() < deadline:
-                    app.processEvents()
                     time.sleep(.02)
                 self.assertIn("timeline", [item["type"] for item in received])
                 self.assertIn("sync", [item["type"] for item in received])

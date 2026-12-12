@@ -1,5 +1,4 @@
 """将用户选择的音乐与同名歌词通过 Wi-Fi 保存到开发板 SD 卡。"""
-import argparse
 import base64
 import hashlib
 from pathlib import Path
@@ -90,10 +89,17 @@ class MusicPort(WebSocketPort):
         self.url = urlunsplit((parsed.scheme, parsed.netloc, "/music", "", ""))
 
 
-def upload_files(address, paths, progress=None, stopped=None, qrc_targets=None):
+def upload_files(address, paths, progress=None, stopped=None, qrc_targets=None, *, pin=None, folder="musics"):
     stopped = stopped or threading.Event()
     # 所有 QRC 在建立连接和写卡前转换、校验，失败时不会开始本批上传。
-    paths = prepare_files(paths, qrc_targets, stopped, progress)
+    if folder == "musics":
+        paths = prepare_files(paths, qrc_targets, stopped, progress)
+    elif folder in ("fonts", "pet", "clocks/nixie"):
+        paths = [Path(p) for p in paths]
+        if any(not p.is_file() or not 0 < p.stat().st_size <= MAX_AUDIO for p in paths):
+            raise ValueError("资源为空、不可读或超过 512 MB")
+    else:
+        raise ValueError("不支持的文件夹")
     sizes = [path.stat().st_size for path in paths]
     total = sum(sizes)
     done = 0
@@ -105,7 +111,9 @@ def upload_files(address, paths, progress=None, stopped=None, qrc_targets=None):
     with MusicPort(address) as port:
         link = Link(port)
         hello = link.exchange({"type": "hello"})
-        if hello.get("music_capability") != "sd_music_v1":
+        if hello.get("music_capability") == "sd_files_v2":
+            link.exchange({"type": "file_auth", "pin": int(pin or 0)})
+        elif hello.get("music_capability") != "sd_music_v1":
             raise ValueError("开发板固件尚不支持音乐导入")
         try:
             for path, size in zip(paths, sizes):
@@ -117,7 +125,7 @@ def upload_files(address, paths, progress=None, stopped=None, qrc_targets=None):
                         check_cancel()
                         digest.update(data)
                     source.seek(0)
-                    link.exchange({"type": "music_begin", "name": path.name, "size": size, "sha256": digest.hexdigest()})
+                    link.exchange({"type": "music_begin", "folder": folder, "name": path.name, "size": size, "sha256": digest.hexdigest()})
                     sent = 0
                     while data := source.read(CHUNK_BYTES):
                         check_cancel()
@@ -141,22 +149,3 @@ def upload_files(address, paths, progress=None, stopped=None, qrc_targets=None):
                 pass
             raise
     return paths
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("address", help="开发板 IP 或 ws://IP/ws")
-    parser.add_argument("files", nargs="+", type=Path)
-    parser.add_argument("--lyric-name", help="单个QRC配套的开发板音乐文件名，不含MP3/WAV扩展名")
-    args = parser.parse_args()
-    try:
-        targets = None
-        if args.lyric_name:
-            qrcs = [p for p in collect_files(args.files) if p.suffix.lower() == ".qrc"]
-            if len(qrcs) != 1:
-                raise ValueError("--lyric-name 只适用于本批恰好一个 QRC 的情况")
-            targets = {str(qrcs[0]): args.lyric_name}
-        imported = upload_files(args.address, args.files, lambda name, done, total: print(f"\r{name}: {done * 100 // total}%", end="", flush=True), qrc_targets=targets)
-        print(f"\n导入完成：{len(imported)} 个文件。请在开发板打开音乐应用。")
-    except (OSError, ValueError, TimeoutError) as error:
-        parser.exit(1, f"\n导入失败：{error}\n")

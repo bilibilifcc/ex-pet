@@ -3,7 +3,6 @@
 #include "storage.h"
 #include "transport.h"
 #include "network.h"
-#include "usb_msc.h"
 #include "lyrics_ui.h"
 #include "app_ui.h"
 #include "app_manager.h"
@@ -64,7 +63,7 @@ extern "C" void app_main(void) {
         heap_caps_free(regular);
         heap_caps_free(medium);
         auto *label = lv_label_create(lv_screen_active());
-        lv_label_set_text(label, "SD card fonts missing\nConnect USB OTG and copy fonts to SD card.\nSafely eject the drive, then restart.");
+        lv_label_set_text(label, "SD card fonts missing\nCopy fonts using a card reader, then restart.");
         lv_obj_center(label);
         ESP_LOGE("lyrics", "字体未就绪，请将 sdcard/fonts 复制到内存卡根目录并重启");
     }
@@ -74,7 +73,7 @@ extern "C" void app_main(void) {
     clock.random_value = esp_random;
     app_ui_create(lv_screen_active(), ready, {network_request_scan, network_request_connect}, clock,
         {music_player_request, music_player_snapshot, music_player_spectrum, music_player_set_spectrum_visible},
-        {display_power_snapshot, display_power_configure}, {battery_snapshot, battery_configure});
+        {display_power_snapshot, display_power_configure}, {battery_snapshot, battery_configure}, {music_player_request_power, music_player_power_snapshot});
     lvgl_port_unlock();
     esp_err_t display_power = display_power_start(GPIO_NUM_30, app_manager_set_display_active);
     if (display_power != ESP_OK) ESP_LOGW("lyrics", "亮度控制未启动：%s", esp_err_to_name(display_power));
@@ -84,10 +83,6 @@ extern "C" void app_main(void) {
         unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
     esp_err_t battery = battery_start();
     if (battery != ESP_OK) ESP_LOGW("lyrics", "电量任务未启动：%s", esp_err_to_name(battery));
-    esp_err_t msc = usb_msc_start();
-    if (msc != ESP_OK) ESP_LOGE("lyrics", "USB 内存卡共享启动失败：%s", esp_err_to_name(msc));
-    // 首次缺字体或非 FAT 卡仍保留 USB 恢复入口；正常启动保留本地音乐读取。
-    if (!ready) storage_export_usb();
     esp_err_t music = music_player_start();
     if (music != ESP_OK) ESP_LOGE("lyrics", "音乐任务启动失败：%s", esp_err_to_name(music));
     ESP_ERROR_CHECK(transport_start(ready));
