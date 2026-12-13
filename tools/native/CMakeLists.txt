@@ -64,3 +64,7 @@ install(FILES ../lyrics_host/vendor/qrc/LICENSE ../lyrics_host/vendor/qrc/NOTICE
 install(FILES "${jtalk_SOURCE_DIR}/LICENSE.md" DESTINATION licenses/openjtalk)
 file(GLOB lgpl "${QT_ROOT}/../Lib/site-packages/PyGithub-*.dist-info/COPYING*")
 install(FILES ${lgpl} DESTINATION licenses/Qt)
+add_executable(frontend frontend.cpp)
+target_include_directories(frontend PRIVATE ${JT_INCLUDES})
+target_link_libraries(frontend PRIVATE qt_host openjtalk)
+install(TARGETS frontend DESTINATION bin)
