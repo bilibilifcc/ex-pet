@@ -7,6 +7,6 @@ if "%~1"=="" (
   echo Usage: prepare-sd.cmd G:\
   exit /b 1
 )
-where python >nul 2>nul && (set "PY=python") || (set "PY=py -3")
+where py >nul 2>nul && (set "PY=py -3") || (set "PY=python")
 %PY% "%TASK_ROOT%\tools\copy_assets.py" "%~f1\."
 if errorlevel 1 pause

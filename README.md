@@ -33,7 +33,9 @@
 
 ## 快速开始
 
-以下命令从工程根目录运行，脚本也可在 `scripts/` 中双击。
+**只构建 Windows 上位机时，双击根目录的 `build.cmd`。** 首次准备见下方 [CMake 构建](#cmake-构建)。
+
+下列命令包含固件构建、烧录、内存卡准备和上位机启动，按需分别执行。
 
 ```bat
 scripts\build.cmd
@@ -56,33 +58,46 @@ scripts\run-gui.cmd
 
 ## Windows 便携包
 
-完整解压到可写目录，退出旧版托盘程序后，双击根目录的 `LyricsScreen.exe`。启动器调用 `bin/Assistant.exe`。Qt 插件和 DLL 在 bin 内，角色卡和立绘在 resources 内，语音模型、词典和推理程序在 voice 内。首次在其他 Windows 用户下运行需要自行设置 API Key。语音引擎自动检测 AVX-512、AVX2 或 SSE2，当前档位在「设置 → 语音」显示。
+完整解压到可写目录，退出旧版托盘程序后，双击根目录的 `LyricsScreen.exe`。启动器调用 `bin/Assistant.exe`。Qt 插件和 DLL 在 bin 内，角色卡和立绘在 resources 内，完整版的模型和词典在 voice 内，推理程序在 bin 内。首次在其他 Windows 用户下运行需要自行设置 API Key。语音引擎自动检测 AVX-512、AVX2 或 SSE2，当前档位在「设置 → 语音」显示。
 
 ## CMake 构建
 
-本机从工程根目录运行 `scripts/build-host.cmd` 可配置、构建、测试和安装桌面端。也可以分步运行以下命令。
+Windows x64 需要 Visual Studio 2019 16.11 或更新版本的「使用 C++ 的桌面开发」工作负载、Windows SDK 和 CMake 3.24 以上。Build Tools 即可。建议将仓库克隆到较短的可写路径，如 `C:\src\lyrics-p4`。双击根目录 `build.cmd` 完成配置、编译、测试和安装。无需安装 Qt、Anaconda、MinGW、Python 或 Node.js。
 
-```powershell
+首次构建按 SHA-256 下载和校验依赖。Qt 5.15.2 和配套库版本见 [Qt.lock.cmake](cmake/Qt.lock.cmake)，使用 Anaconda 的 win-64 包，请遵守对应仓库和组件许可。语音前端 Open JTalk 取自 pyopenjtalk 0.4.1 源码。模拟器使用 LVGL 9.4.0。离线时按下列方式放置文件，ZIP 均无需解压。
+
+```text
+工作目录/
+  lyrics-p4/
+    build.cmd
+  LyricsScreen-deps-win-x64.zip   可选，Qt、Open JTalk 和模拟器源码缓存
+  LyricsScreen-voice.zip          可选，模型、词表和词典
+  LyricsScreen-voice.zip.sha256   可选，来自可信来源的整包校验文件
+```
+
+| 构建时的资源 | 双击运行 |
+| --- | --- |
+| 缺少语音包，保留歌词、桌宠、对话、Wi-Fi 文件管理 | `dist/LyricsScreen-basic-win-x64/LyricsScreen.exe` |
+| 有匹配的语音包，增加本地 CPU 合成和设备朗读 | `dist/LyricsScreen-native-win-x64/LyricsScreen.exe` |
+
+添加或拿走语音包后重新运行 `build.cmd`。两种产物分目录保存。已有语音包校验失败时停止构建，避免误发基础版。如何更换角色和重新打包声音见 [桌面资源说明](desktop/README.md)。
+
+开发时也可从工程根目录分步执行。最后一行可选，用于生成便携 ZIP。
+
+```bat
 cmake --preset desktop
 cmake --build --preset desktop-release --parallel 6
 ctest --preset desktop
-cmake --install build-host/cmake --config Release
+cmake --install build-host/desktop --config Release
 cmake --build --preset package
 ```
 
-安装目录为 `dist/LyricsScreen-native-win-x64`。CPack 另生成同名 ZIP。首次配置需联网获取校验过 SHA-256 的 Open JTalk 源码，也可以传入 `-DFETCHCONTENT_SOURCE_DIR_JTALK=已解压的源码根目录`。开发机使用 CMake 3.24+、VS 2019 Build Tools、Windows SDK 和 MinGW GCC 14。桌面、模拟器和固件各自使用独立构建目录。
-
-| CMake 参数 | 本机构建依赖 |
-|---|---|
-| QT_ROOT | Anaconda Qt 5.15.2 的 Library 目录，使用带 _conda 后缀的库 |
-| GCC_DIR | MinGW 的 bin 目录，只编译独立的 CPU 推理引擎 |
-| PET | 同级桌宠制作工程，读取角色卡和立绘 |
-| TTS | YuesheFeiTTS/cpu_lite 源码、模型和索引，配套词表在同级 Style-Bert-VITS2 下 |
-| DICT | Open JTalk 1.11 UTF-8 词典目录，直接复制数据 |
+- `LYRICS_DOWNLOAD_DIR` 环境变量或同名 CMake 参数可以指定共享归档目录，默认使用 `.cache/downloads`。校验失败时移走报错中指定的损坏归档后重试。
+- 编译器、编译选项或依赖位置变动后执行 `build.cmd --fresh` 清除配置缓存。CMake 3.30.4 在部分中文工作目录初始化编译器时会异常退出，优先使用已绕过该问题的一键脚本。
+- 模拟器使用 `cmake --preset simulator`、`cmake --build --preset simulator --parallel 6` 和 `ctest --preset simulator`。使用 `scripts/preview.cmd` 启动实时预览。
+- 固件独立使用 ESP-IDF 5.5.4 和 `dependencies.lock`。在已激活的 IDF 终端运行 `scripts/build.cmd`，也可设置 `IDF_PATH` 或将 `LYRICS_IDF_ACTIVATE` 指向本机激活脚本。固件预设在 IDF 终端执行 `cmake --preset firmware` 和 `cmake --build --preset firmware`。上面的离线包不含 ESP-IDF。仅准备内存卡时需要 Python 3。
 
 桌面程序和仿真媒体服务运行时均不需要 Python 或 Node.js。ESP-IDF 工具、离线资源生成、旧版参照测试和可选内存采样另有开发依赖。旧实现保存在 [回归基线](tests/reference/README.md)。便携包未签名，公开分发前须核对模型、素材和依赖授权。
-
-使用 `cmake --preset simulator`、`cmake --build --preset simulator --parallel 6` 和 `ctest --preset simulator` 构建测试模拟器。使用 `scripts/preview.cmd` 启动实时预览。固件可在 ESP-IDF 5.5.4 环境中运行 `cmake --preset firmware` 和 `cmake --build --preset firmware`，原有 `scripts/build.cmd` 继续可用。
 
 ## 工程与文档
 
