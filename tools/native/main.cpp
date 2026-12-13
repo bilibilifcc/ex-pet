@@ -243,6 +243,10 @@ class Assistant : public QWidget {
         if (choose || picture.isNull()) {
             QDir dir(assets + "/character_chibi/" + emotion);
             auto options = dir.entryList({"*.png"}, QDir::Files);
+            if (options.isEmpty() && emotion != "neutral") {
+                dir.setPath(assets + "/character_chibi/neutral");
+                options = dir.entryList({"*.png"}, QDir::Files);
+            }
             if (options.isEmpty())
                 return;
             QImageReader r(dir.filePath(options.at(QRandomGenerator::global()->bounded(options.size()))));
@@ -1070,6 +1074,8 @@ class Assistant : public QWidget {
         });
     }
     void selfTest() {
+        if (chat.windowTitle() != petName || !windowTitle().startsWith(petName))
+            qFatal("character name mismatch");
         if (!QSslSocket::supportsSsl())
             qFatal("missing TLS backend");
         if ((voiceAvailable && !acceleration.endsWith("（自动）")) || cfg["model"].toString().isEmpty() ||

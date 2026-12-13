@@ -7,6 +7,14 @@ int main(int argc, char **argv) {
     QTcpServer mock;
     if (!mock.listen(QHostAddress::LocalHost, 0))
         return 1;
+    QTemporaryDir root;
+    if (!root.isValid() || !QDir(root.path()).mkdir("resources"))
+        return 1;
+    for (QString name : {"name.txt", "CHARACTER_CARD.md"}) {
+        QFile file(root.filePath("resources/" + name));
+        if (!file.open(QIODevice::WriteOnly) || file.write("TestPet") != 7)
+            return 1;
+    }
     int requests = 0, replies = 0;
     QObject::connect(&mock, &QTcpServer::newConnection, &app, [&] {
         auto s = mock.nextPendingConnection();
@@ -27,6 +35,9 @@ int main(int argc, char **argv) {
             if (!raw.startsWith("POST /chat/completions ") || !raw.contains("Bearer offline-test") ||
                 messages.at(0).toObject()["role"] != "system" || obj["tools"].toArray().isEmpty())
                 qFatal("invalid chat request");
+            auto prompt = messages.at(0).toObject()["content"].toString();
+            if (!prompt.contains("虚构角色TestPet") || prompt.contains("月社妃"))
+                qFatal("character settings ignored");
             ++requests;
             if (requests == 3 && (messages.size() != 4 || !messages.last().toObject()["content"].isString()))
                 qFatal("history or screenshot preference");
@@ -42,7 +53,7 @@ int main(int argc, char **argv) {
         });
     });
     auto base = QString("http://127.0.0.1:%1").arg(mock.serverPort());
-    Service service(QCoreApplication::applicationDirPath(), true, [&](Json m) {
+    Service service(root.path(), true, [&](Json m) {
         auto event = m["event"].toString();
         if (event == "error")
             qFatal("%s", qPrintable(m["message"].toString()));
