@@ -10,3 +10,4 @@
 /sdcard/wifi.json
 /build-host/
 /dist/
+/tests/reference/.cache/

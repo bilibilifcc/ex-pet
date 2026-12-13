@@ -29,7 +29,7 @@
 
 目标硬件：**ESP32-P4 v1.3、AXS15260 6.2 寸屏、16 MiB Flash、32 MiB PSRAM**，横屏 1280×452。
 
-固件使用 ESP-IDF 5.5.4；上位机使用 Windows、MSVC 2019、Qt 5.15.2（本机 Anaconda 构建）、Python 3.11 和 Node.js。运行 scripts/build-host.cmd 可重新编译桌面程序。现有脚本使用本机已安装的开发环境，首次启动自动安装 Python 运行依赖。识别范围取决于播放器是否提供系统媒体会话，以及本地是否存在匹配歌词。
+固件使用 ESP-IDF 5.5.4。Windows 上位机使用 C++17、Qt 5.15.2 和 CMake。识别范围取决于播放器是否提供系统媒体会话，以及本地是否存在匹配歌词。
 
 ## 快速开始
 
@@ -56,16 +56,33 @@ scripts\run-gui.cmd
 
 ## Windows 便携包
 
-已有压缩包时请完整解压到可写目录，双击根目录的 `LyricsScreen.exe`。启动器调用 `bin/Assistant.exe`。Qt 插件和 DLL 在 bin 内，Python 与 Node 在 runtime 内，角色卡和立绘在 resources 内，语音模型及词典分别在 voice 和 runtime/speech 内。仅复制启动器无法运行。首次在其他 Windows 用户下运行需要自行设置 API Key。语音引擎自动检测 CPU 和操作系统支持，依次选择 AVX-512、AVX2 或 SSE2，可在「设置 → 语音」查看当前档位。
+完整解压到可写目录，退出旧版托盘程序后，双击根目录的 `LyricsScreen.exe`。启动器调用 `bin/Assistant.exe`。Qt 插件和 DLL 在 bin 内，角色卡和立绘在 resources 内，语音模型、词典和推理程序在 voice 内。首次在其他 Windows 用户下运行需要自行设置 API Key。语音引擎自动检测 AVX-512、AVX2 或 SSE2，当前档位在「设置 → 语音」显示。
 
-在本机开发环境中重新生成一份独立的发布包，可从项目根目录运行下列命令。输出目录需尚不存在。自测应在解压副本中运行，避免把测试缓存带进发布包。
+## CMake 构建
+
+本机从工程根目录运行 `scripts/build-host.cmd` 可配置、构建、测试和安装桌面端。也可以分步运行以下命令。
 
 ```powershell
-D:\anaconda\python.exe scripts/package-host.py --output dist/LyricsScreen-next
-D:\anaconda\python.exe tools/check_tts_memory.py dist/LyricsScreen-next
+cmake --preset desktop
+cmake --build --preset desktop-release --parallel 6
+ctest --preset desktop
+cmake --install build-host/cmake --config Release
+cmake --build --preset package
 ```
 
-脚本按清单打包，使用本机 MSVC、Qt、pefile、Pillow、桌宠及语音工程，保留 DLL、插件、权重和许可证。构建机仍需原有开发环境。便携包尚未签名，未作为公开发行版审核。
+安装目录为 `dist/LyricsScreen-native-win-x64`。CPack 另生成同名 ZIP。首次配置需联网获取校验过 SHA-256 的 Open JTalk 源码，也可以传入 `-DFETCHCONTENT_SOURCE_DIR_JTALK=已解压的源码根目录`。开发机使用 CMake 3.24+、VS 2019 Build Tools、Windows SDK 和 MinGW GCC 14。桌面、模拟器和固件各自使用独立构建目录。
+
+| CMake 参数 | 本机构建依赖 |
+|---|---|
+| QT_ROOT | Anaconda Qt 5.15.2 的 Library 目录，使用带 _conda 后缀的库 |
+| GCC_DIR | MinGW 的 bin 目录，只编译独立的 CPU 推理引擎 |
+| PET | 同级桌宠制作工程，读取角色卡和立绘 |
+| TTS | YuesheFeiTTS/cpu_lite 源码、模型和索引，配套词表在同级 Style-Bert-VITS2 下 |
+| DICT | Open JTalk 1.11 UTF-8 词典目录，直接复制数据 |
+
+桌面程序和仿真媒体服务运行时均不需要 Python 或 Node.js。ESP-IDF 工具、离线资源生成、旧版参照测试和可选内存采样另有开发依赖。旧实现保存在 [回归基线](tests/reference/README.md)。便携包未签名，公开分发前须核对模型、素材和依赖授权。
+
+使用 `cmake --preset simulator`、`cmake --build --preset simulator --parallel 6` 和 `ctest --preset simulator` 构建测试模拟器。使用 `scripts/preview.cmd` 启动实时预览。固件可在 ESP-IDF 5.5.4 环境中运行 `cmake --preset firmware` 和 `cmake --build --preset firmware`，原有 `scripts/build.cmd` 继续可用。
 
 ## 工程与文档
 

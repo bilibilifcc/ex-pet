@@ -8,21 +8,12 @@ import subprocess, psutil, time, win32pdh as pdh, re
 from concurrent.futures import ThreadPoolExecutor
 
 env = dict(os.environ, PYTHONUTF8="1")
-if len(sys.argv) == 2:
-    bundle = Path(sys.argv[1]).resolve()
-    executable = bundle / "LyricsScreen.exe"
-    # A portable build must not discover Qt, Node, Conda or Python on the developer PATH.
-    system = Path(os.environ["SystemRoot"])
-    env["PATH"] = os.pathsep.join([str(system / "System32"), str(system)])
-    for key in ("PYTHONHOME", "PYTHONPATH", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM"):
-        env.pop(key, None)
-else:
-    bundle = Path.cwd()
-    executable = bundle / "build-host/LyricsScreen.exe"
-    qt = Path(os.getenv("QT_ROOT", "D:/anaconda/Library"))
-    env["PATH"] = str(qt / "bin") + os.pathsep + env["PATH"]
-    env["QT_PLUGIN_PATH"] = str(qt / "plugins")
-    env["QT_QPA_PLATFORM"] = "windows:fontengine=gdi"
+bundle = Path(sys.argv[1] if len(sys.argv) == 2 else "dist/LyricsScreen-native-win-x64").resolve()
+executable = bundle / "LyricsScreen.exe"
+system = Path(os.environ["SystemRoot"])
+env["PATH"] = os.pathsep.join([str(system / "System32"), str(system)])
+for key in ("PYTHONHOME", "PYTHONPATH", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM"):
+    env.pop(key, None)
 p = subprocess.Popen(
     [str(executable), "--self-test"],
     env=env,
@@ -101,6 +92,8 @@ print(
     "process peaks",
     maxima,
 )
+if any(name.lower() in {"python.exe", "pythonw.exe", "node.exe"} for name, _ in maxima.values()):
+    raise SystemExit("Unexpected interpreter")
 if p.returncode or report.count("synthesized") != 4 or "error" in report:
     raise SystemExit("Incomplete run")
 if peak + gpu_peak >= 200:

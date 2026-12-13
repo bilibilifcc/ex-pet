@@ -7,7 +7,7 @@ import tempfile
 import threading
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "reference" / "tools"))
 from qrc_import import convert_qrc, music_stem
 from music_upload import collect_files, prepare_files, qrc_target_stem
 

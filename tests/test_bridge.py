@@ -6,7 +6,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "reference" / "tools"))
 from wire_protocol import Decoder, encode, MAX_PAYLOAD
 from bridge import Link, compact_state, timeline_id
 

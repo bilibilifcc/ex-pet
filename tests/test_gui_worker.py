@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "reference" / "tools"))
 from gui_worker import BackendService, SyncWorker
 from wire_protocol import Decoder, encode
 

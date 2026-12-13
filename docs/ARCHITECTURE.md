@@ -9,10 +9,10 @@
 | 目录／模块 | 职责 |
 | --- | --- |
 | `scripts/` | 构建、烧录、桌面同步、仿真和 SD 卡准备的 CMD 入口；从脚本位置定位工程根目录 |
-| `tools/lyrics_host/` | 读取 Windows 系统媒体会话、匹配 QQ 音乐本地缓存、解码 QRC、对齐翻译，提供本地 HTTP API |
-| tools/native/main.cpp、tools/native_service.py | C++ Qt 界面通过私有进程管道复用无 Qt 依赖的同步、对话及设备服务 |
-| `tools/bridge.py`、`wire_protocol.py`、`websocket_transport.py` | 状态裁剪、时间轴标识、LYR1 编解码、二进制消息发送与响应确认；CLI 与 GUI 共用 |
-| `tools/board_artwork.py` | 下载本地封面，生成 P4 使用的封面、模糊背景与主题色 |
+| `tools/native/smtc.cpp`、`media.cpp`、`catalog.cpp`、`lyrics.cpp` | Windows 媒体会话、本地缓存、歌词解码与 HTTP API |
+| `tools/native/main.cpp`、`service.cpp` | Qt 桌面界面、对话、历史、设置与语音调度 |
+| `tools/native/link.cpp` | GUI 与命令行共享 LYR1、WebSocket、文件和语音协议 |
+| `tools/native/art.cpp` | 下载本地封面，生成 P4 使用的封面、模糊背景与主题色 |
 | `main/` | 固件入口、AXS15260 显示与触摸适配、C5/Wi-Fi、WebSocket 歌词通信、封面接收、SD 卡与 Wi-Fi 文件管理 |
 | `common/` | 固件和仿真共用的 LVGL 界面、逐字时间计算、防回退、图像与块读写辅助逻辑 |
 | `components/esp_lcd_axs15260/` | 随仓库保存的屏幕和触摸底层驱动 |
@@ -37,7 +37,7 @@
 ```mermaid
 flowchart TD
     Media[Windows 系统媒体会话] --> Host[本地媒体服务]
-    Cache[QQ 音乐本地 QRC 缓存] --> Decode[Node.js QRC 解码]
+    Cache[QQ 音乐本地 QRC 缓存] --> Decode[C++ QRC 解码]
     Decode --> Host
     Host -->|HTTP 8765：状态和封面| Desktop[GUI 或 CLI 同步器]
     Desktop -->|Wi-Fi / WebSocket 二进制 LYR1| Radio[C5 Hosted SDIO Slot 1]
@@ -121,7 +121,7 @@ LYR1 帧格式为 `LYR1` 魔数、4 字节小端正文长度、4 字节小端 CR
 
 ## 并发与所有权
 
-- 桌面 GUI 主线程只负责交互；`SyncWorker` 在 QThread 中读取 API、处理 WebSocket 及重试，媒体服务在独立 Python 进程中运行。启动器复用已有健康服务，仅回收自己创建的子进程。
+- Qt 主线程通过事件处理界面和网络回复。媒体线程维护本地 API 与 WebSocket，WinRT 读取、文件管理和桌宠输出在各自的工作线程中处理。
 - 媒体服务异步轮询系统会话，后台线程匹配歌词；用歌曲 generation 避免迟到的歌词结果覆盖新歌，封面也校验歌曲身份。
 - P4 HTTP 服务任务接收 WebSocket、解码并检查请求，在 LVGL 锁内更新界面；LVGL 任务负责计时和渲染；离线监视任务只向 HTTP 服务任务投递检查，协议状态保持单线程访问。Wi-Fi 事件任务记录状态，独立网络任务串行处理扫描、连接、NVS 保存及重试，再持有 LVGL 锁更新设置页面。封面提交前完成长度／CRC 校验，在锁内替换后释放旧图。
 - 触摸通过中断唤醒任务并缓存坐标，LVGL 读取缓存。字体常驻 PSRAM。
@@ -131,8 +131,8 @@ LYR1 帧格式为 `LYR1` 魔数、4 字节小端正文长度、4 字节小端 CR
 | 环境 | 依赖 | 声明／入口 |
 | --- | --- | --- |
 | P4 固件 | ESP-IDF 5.5.4、C/C++（C++17）、LVGL 9.5.0、esp_lvgl_port 2.7.2、esp_hosted 2.12.9、esp_wifi_remote 1.6.1、esp_audio_codec 2.5.0、esp_codec_dev 1.6.2、IDF HTTP Server | `main/idf_component.yml`、`dependencies.lock`、`scripts/build.cmd` |
-| 桌面同步 | MSVC 2019、Qt 5.15.2、Python 3.11、websocket-client、Pillow、Node.js |
-| QRC 解码 | PATH 中的 Node.js、随仓库保存的解码模块 | `tools/lyrics_host/decode_qrc.mjs` 及 `tools/lyrics_host/vendor/qrc/` |
+| 桌面同步 | MSVC 2019、Qt 5.15.2、Windows SDK、CMake 3.24+ | `tools/native/CMakeLists.txt` |
+| QRC 解码 | 原生 C++、zlib | `tools/native/lyrics.cpp` 与 `qrc_tables.h` |
 | Windows 仿真 | Visual Studio C++ 工具链、CMake、Ninja、Windows SDK/WIC、已有 LVGL 9.4 源码 | `simulator/CMakeLists.txt`、`scripts/preview.cmd` |
 | 字体生成／覆盖测试 | fonttools 4.67.0；指定 SHA-256 的 Noto Sans SC 源 TTF | `tools/requirements-fonts.txt`、`tools/build_fonts.py` |
 
@@ -146,10 +146,11 @@ CMD 入口仍使用本机 `D:\Environments\ESP32P4Env\activate.bat` 与 `D:\Prog
 
 ```bat
 scripts\build.cmd
-ctest --test-dir simulator\build --output-on-failure
+ctest --preset simulator
+ctest --preset desktop
 .venv\Scripts\python.exe -m pip install -r tools\requirements-test.txt
 .venv\Scripts\python.exe -m unittest discover -s tests -v
-.venv\Scripts\python.exe -m unittest discover -s tools\lyrics_host -v
+.venv\Scripts\python.exe -m unittest discover -s tests\reference\tools\lyrics_host -v
 ```
 
 首次构建仿真可运行 `scripts\preview.cmd`。CTest 覆盖时间轴、防回退、协议、模糊与图片解码、调色板；Python 测试覆盖媒体 API、缓存与翻译、WebSocket 大包、重连和分片、GUI 生命周期与设置、字体资源。历史上板记录单独保存在 [VALIDATION.md](VALIDATION.md)，软件测试不代替实机显示和接线验收。

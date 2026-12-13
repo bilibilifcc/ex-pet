@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "reference" / "tools"))
 from gui_worker import SyncWorker
 from native_service import preview
 from lyrics_host.languages import project_lyrics

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 import zlib
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "reference" / "tools"))
 from PIL import Image
 from board_artwork import ArtworkCache, TOTAL_BYTES, prepare
 from bridge import Link, compact_state

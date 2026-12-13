@@ -57,7 +57,7 @@ scripts\flash.cmd COM7
 
 ## 启动上位机
 
-电脑需要 Node.js（用于本地 QRC 解码）；原有 QQ 音乐缓存目录通过 QQ 配置自动发现，也可使用 `QQMUSIC_LYRIC_DIR` 指定。不会访问在线歌词服务。
+上位机内置 QRC 解码器。原有 QQ 音乐缓存目录通过 QQ 配置自动发现，也可使用 `QQMUSIC_LYRIC_DIR` 指定。不会访问在线歌词服务。
 
 推荐双击本工程的 `scripts/启动歌词同步.cmd`（上一级工作文件夹也有转发入口），或运行 `scripts\run-gui.cmd`。图形界面支持 WebSocket 地址输入与保存、连接/断开、启动时自动连接、掉线重连、歌曲信息、五行歌词预览、播放进度、以及可展开的日志。预览突出当前整行，P4 屏幕继续执行逐字填色。
 
@@ -71,7 +71,7 @@ scripts\flash.cmd COM7
 scripts\run-host.cmd --url ws://192.168.1.80/ws
 ```
 
-首次运行自动创建项目内 `.venv` 并安装已固定的 Python 依赖。入口使用 CMD，兼容含中文和空格的工程路径，不依赖 PowerShell 脚本关联。请在首页或设置查看设备 IP，电脑和开发板需接入同一路由器 Wi-Fi：
+首次从源码运行时使用 CMake 构建桌面端。入口使用 CMD，兼容含中文和空格的工程路径，不依赖 PowerShell 脚本关联。请在首页或设置查看设备 IP，电脑和开发板需接入同一路由器 Wi-Fi：
 
 ```bat
 scripts\run-host.cmd --url ws://192.168.1.80/ws
@@ -148,10 +148,11 @@ P4 每20ms按绝对位置更新填色，最多在最近样本后推算1秒；3�
 ```bat
 scripts\preview.cmd
 scripts\preview.cmd --state-file .cache\preview-state.json --snapshot .cache\preview.bmp
-ctest --test-dir simulator\build --output-on-failure
+ctest --preset simulator
+ctest --preset desktop
 .venv\Scripts\python.exe -m pip install -r tools\requirements-test.txt
 .venv\Scripts\python.exe -m unittest discover -s tests -v
-.venv\Scripts\python.exe -m unittest discover -s tools\lyrics_host -v
+.venv\Scripts\python.exe -m unittest discover -s tests\reference\tools\lyrics_host -v
 ```
 
 预览的 `--state-file` 接受原 `/api/state` JSON。它用于验证与固件共用的界面布局，不在预览窗口中启动串口。

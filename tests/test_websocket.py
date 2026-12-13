@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "reference" / "tools"))
 from websockets.sync.server import serve
 from bridge import Link, BoardBusy, compact_state
 from websocket_transport import WebSocketPort, normalize_url, MAX_FRAME

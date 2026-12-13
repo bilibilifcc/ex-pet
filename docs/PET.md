@@ -4,11 +4,11 @@
 
 ## CPU 语音和资源测试
 
-本机默认使用 `D:\Codes\YuesheFeiTTS\cpu_lite` 中的月社妃模型，保留原始训练权重。引擎根据 CPU 和系统支持自动选择 AVX-512、AVX2 或 SSE2。运行需要 x64 处理器、生成好的权重文件和原日语 Python 环境。生成过程按层读取权重，分块解码，不预热 CUDA 服务。没有安装整个 cpu_lite 目录或显式设置 `YUESHEFEI_TTS_ENGINE=original` 时会用原服务，此路径不满足 200 MB 目标。打包和重新编译见 cpu_lite/README.md。
+语音引擎继续使用原始训练权重，自动选择 AVX-512、AVX2 或 SSE2。日语前处理通过原生 Open JTalk 生成音素和声调，推理引擎按层读取权重并分块解码。两个工作进程按需先后启动，完成后释放。
 
-从工程根目录执行 scripts\build-host.cmd 构建 C++ Qt 桌面端。脚本使用本机 VS 2019 Build Tools 和 D:\anaconda\Library 的 Qt 5.15.2。界面与后台用私有 JSON 行管道通信。需要同级的桌宠工程和 CPU 引擎。当前为本机可运行版，尚无独立安装包。
+桌面端在同一进程内运行 Qt 界面、聊天、歌词同步和文件管理。配置沿用用户目录中的 .yueshefei-desktop-pet，聊天记录使用 SQLite，密钥由 Windows 凭据管理器保存。构建和打包见 [工程首页](../README.md)。
 
-执行 D:\anaconda\python.exe tools/check_tts_memory.py 可在临时设置下同时打开各窗口并静音生成四句日语。此测试不调用在线对话，不写真实设备。2026-12-12 本机末轮采样观察到进程树峰值 178.43 MB，未观察到独显分配。17、36、66、198 字整句耗时分别约 1.34、2.38、4.09、12.80 秒。工作集按约 10 ms 间隔采样，专用显存按约 180 ms 检查，不含系统文件缓存。采样不代表所有负载上限。
+可选测试命令为 `D:/anaconda/python.exe tools/check_tts_memory.py`。测试在隔离目录中同时打开各个窗口并静音生成四句日语，统计启动器、主程序和临时工作进程。不调用在线对话，不写入真实设备。
 
 ## 使用
 

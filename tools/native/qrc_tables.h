@@ -1,4 +1,4 @@
-// Adapted from LRC-GET, see ../lyrics_host/vendor/qrc/{LICENSE,NOTICE.md}.
+// Adapted from LRC-GET, see tests/reference/tools/lyrics_host/vendor/qrc/{LICENSE,NOTICE.md}.
 #pragma once
 namespace tables {
 constexpr unsigned char sbox1[] = {14, 4,  13, 1, 2,  15, 11, 8,  3,  10, 6,  12, 5,  9,  0, 7,

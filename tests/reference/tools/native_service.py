@@ -19,7 +19,7 @@ from music_upload import MusicPort
 from bridge import Link
 import base64
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 PET = ROOT / "resources" if (ROOT / "bin/qt.conf").is_file() else ROOT.parent.parent / "桌宠制作"
 sys.path.insert(0, str(PET))
 from desktop_pet.config import SettingsStore
