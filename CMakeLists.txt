@@ -24,7 +24,6 @@ if(LYRICS_DESKTOP)
     file(WRITE "${CMAKE_BINARY_DIR}/edition.txt" "${edition}\n")
     add_subdirectory(tools/native)
     set(CPACK_GENERATOR ZIP)
-
     set(CPACK_PACKAGE_DIRECTORY "${PROJECT_SOURCE_DIR}/dist")
     include(CPack)
     return()
