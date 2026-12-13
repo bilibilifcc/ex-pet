@@ -2,6 +2,7 @@
 #include "catalog.h"
 #include "art.h"
 #include <QtNetwork>
+#include <QtConcurrent/QtConcurrentRun>
 namespace {
 int indexAt(Array lines, int pos) {
     int l = 0, r = lines.size();
@@ -63,10 +64,23 @@ struct Local {
         if (!demo)
             reset();
     }
+    // WinRT waits must run on an MTA thread, away from Qt network COM and the API loop.
+    QThreadPool readers;
+    QFuture<Sample> reading;
+    QString requested;
     void sample() {
         if (demo)
             return;
-        auto s = windowsSample(selected, coverId.isEmpty() ? QString() : track["media_id"].toString());
+        if (reading.isRunning())
+            return;
+        auto previous = requested;
+        requested = selected;
+        auto done = reading;
+        reading = QtConcurrent::run(&readers, windowsSample, selected,
+                                    coverId.isEmpty() ? QString() : track["media_id"].toString());
+        if (done.resultCount() == 0 || previous != selected)
+            return;
+        auto s = done.result();
         sessions = s.sessions;
         error = s.error;
         if (s.track.isEmpty())
@@ -74,7 +88,7 @@ struct Local {
         if (track["media_id"] != s.track["media_id"])
             reset();
         track = s.track;
-        sampled.start();
+        sampled = s.timestamp;
         if (!s.cover.isEmpty() && !mime(s.cover).isEmpty()) {
             cover = s.cover;
             coverId = sha(cover);
@@ -293,7 +307,7 @@ struct Local {
                       "\r\nContent-Length: " + QByteArray::number(response.size()) + "\r\n\r\n" + response);
         socket->disconnectFromHost();
     }
-    bool listen() {
+    bool listen(quint16 port) {
         server.disconnect(&server);
         server.setProxy(QNetworkProxy::NoProxy);
         QObject::connect(&server, &QTcpServer::newConnection, &server, [this] {
@@ -304,11 +318,11 @@ struct Local {
                 QTimer::singleShot(5000, s, &QTcpSocket::abort);
             }
         });
-        return server.listen(QHostAddress::LocalHost, 8765);
+        return server.listen(QHostAddress::LocalHost, port);
     }
 };
 QByteArray fetch(QNetworkAccessManager &network, QString path) {
-    QNetworkRequest req(QUrl("http://127.0.0.1:8765" + path));
+    QNetworkRequest req{QUrl(path)};
     req.setTransferTimeout(1200);
     auto reply = network.get(req);
     QEventLoop wait;
@@ -367,7 +381,12 @@ struct Board {
 } // namespace
 void Media::run() {
     Local local;
-    bool own = testing || local.listen();
+    bool own = testing || (api.isEmpty() && local.listen(port));
+    if (startDemo && own)
+        local.command("/api/demo", {{"enabled", true}});
+    QString endpoint = api.isEmpty() ? QString("http://127.0.0.1:%1").arg(port) : api;
+    while (endpoint.endsWith('/'))
+        endpoint.chop(1);
     QNetworkAccessManager http;
     http.setProxy(QNetworkProxy::NoProxy);
     Board board;
@@ -413,7 +432,7 @@ void Media::run() {
             }
             if (!own) {
                 try {
-                    auto obj = QJsonDocument::fromJson(fetch(http, "/api/state")).object();
+                    auto obj = QJsonDocument::fromJson(fetch(http, endpoint + "/api/state")).object();
                     if (!obj.contains("lyrics"))
                         throw QString("本地媒体接口不可用");
                     local.track = obj["track"].toObject();
@@ -423,16 +442,17 @@ void Media::run() {
                     local.offset = obj["offset_ms"].toInt();
                     auto key = obj["artwork"].toObject()["id"].toString();
                     if (key != local.coverId) {
-                        local.cover = key.isEmpty() ? QByteArray() : fetch(http, "/api/cover?id=" + key);
+                        local.cover =
+                            key.isEmpty() ? QByteArray() : fetch(http, endpoint + "/api/cover?id=" + key);
                         local.coverId = key;
                     }
                 } catch (QString) {
-                    own = local.listen();
+                    own = api.isEmpty() && local.listen(port);
                     throw;
                 }
             }
             auto track = local.current();
-            auto mode = req["mode"].toString("original");
+            auto mode = req["mode"].toString(local.mode);
             int offset = qBound(-600000, local.offset + req["offset"].toInt(), 600000);
             auto lyrics = projectLyrics(local.lines, mode);
             auto rows = lyrics["lines"].toArray();
@@ -450,7 +470,7 @@ void Media::run() {
                     {"count", rows.size()},
                     {"lines", preview},
                     {"bilingual", lyrics["bilingual"]}});
-            if (!testing && start >= nextPreview) {
+            if (!testing && port == 8765 && start >= nextPreview) {
                 nextPreview = start + 2000;
                 QNetworkRequest r(QUrl("http://127.0.0.1:8766/api/display"));
                 r.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");

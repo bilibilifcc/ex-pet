@@ -1,4 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
+option(LYRICS_SIMULATOR "Build the LVGL preview" OFF)
+if(LYRICS_SIMULATOR)
+    project(LyricsPreview LANGUAGES C CXX)
+    enable_testing()
+    add_subdirectory(simulator)
+    return()
+endif()
+
 option(LYRICS_DESKTOP "Build the Windows Qt companion" OFF)
 if(LYRICS_DESKTOP)
     cmake_minimum_required(VERSION 3.24)

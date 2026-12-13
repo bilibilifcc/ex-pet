@@ -66,6 +66,7 @@ Sample windowsSample(QString selected, QString known) {
                 obj["media_id"] = sha(QJsonDocument(Array{id, obj["title"], obj["artist"], obj["album"]})
                                           .toJson(QJsonDocument::Compact));
                 sample.track = obj;
+                sample.timestamp.start();
                 if (obj["media_id"] == known || !props.Thumbnail())
                     continue;
                 auto stream = bounded(props.Thumbnail().OpenReadAsync());

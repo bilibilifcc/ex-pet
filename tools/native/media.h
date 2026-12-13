@@ -6,11 +6,17 @@ class Media : public QThread {
     Json config;
     std::atomic<int> revision{0};
     bool testing;
+    quint16 port;
+    QString api;
+    bool startDemo;
     Notify notify;
     void run() override;
 
   public:
-    Media(bool test, Notify callback) : testing(test), notify(callback) { start(); }
+    Media(bool test, Notify callback, quint16 listenPort = 8765, QString external = {}, bool demo = false)
+        : testing(test), port(listenPort), api(external), startDemo(demo), notify(callback) {
+        start();
+    }
     ~Media() {
         requestInterruption();
         ++revision;
@@ -26,6 +32,7 @@ class Media : public QThread {
     }
 };
 struct Sample {
+    QElapsedTimer timestamp;
     Json track;
     Array sessions;
     QByteArray cover;

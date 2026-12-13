@@ -2,6 +2,13 @@
   "version": 4,
   "configurePresets": [
     {
+      "name":"simulator",
+      "generator":"Visual Studio 16 2019",
+      "architecture":"x64",
+      "binaryDir":"${sourceDir}/build-host/preview",
+      "cacheVariables":{"LYRICS_SIMULATOR":"ON"}
+    },
+    {
       "name": "desktop",
       "generator": "Visual Studio 16 2019",
       "architecture": "x64",
@@ -16,11 +23,13 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
-        "LYRICS_DESKTOP": "OFF"
+        "LYRICS_DESKTOP": "OFF",
+        "CMAKE_MAKE_PROGRAM": "D:/Environments/ESP32P4Env/tools/tools/ninja/1.12.1/ninja.exe"
       }
     }
   ],
   "buildPresets": [
+    {"name":"simulator","configurePreset":"simulator","configuration":"Release"},
     {
       "name": "desktop-release",
       "configurePreset": "desktop",
@@ -40,6 +49,7 @@
     }
   ],
   "testPresets": [
+    {"name":"simulator","configurePreset":"simulator","configuration":"Release"},
     {
       "name": "desktop",
       "configurePreset": "desktop",

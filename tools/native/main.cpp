@@ -1,6 +1,7 @@
 #include "service.h"
 #include <QtWidgets>
 #include <QLocalServer>
+#include <QSslSocket>
 #include <QLocalSocket>
 #include <QAudioOutput>
 #include <windows.h>
@@ -1057,6 +1058,8 @@ class Assistant : public QWidget {
         });
     }
     void selfTest() {
+        if (!QSslSocket::supportsSsl())
+            qFatal("missing TLS backend");
         if (!acceleration.endsWith("（自动）") || cfg["model"].toString().isEmpty() ||
             !cfg.contains("active_enabled"))
             qFatal("missing engine or settings");
