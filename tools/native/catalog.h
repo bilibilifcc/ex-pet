@@ -7,7 +7,7 @@ struct Song {
 };
 struct Catalog {
     QStringList dirs;
-    bool recursive = false;
+    bool recursive = false, automaticDirs = true;
     int interval = 2;
     QElapsedTimer age;
     QVector<Song> songs;

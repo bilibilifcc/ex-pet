@@ -69,7 +69,8 @@ double similarity(const QStringList &a, const QStringList &b) {
 } // namespace
 void Catalog::configure(Json options) {
     auto dir = options["dir"].toString();
-    dirs = dir.isEmpty() ? discover() : QStringList{dir};
+    automaticDirs = dir.isEmpty();
+    dirs = QStringList{dir};
     recursive = options["recursive"].toBool();
     interval = qBound(1, options["interval"].toInt(2), 300);
     age.invalidate();
@@ -77,6 +78,8 @@ void Catalog::configure(Json options) {
 void Catalog::scan() {
     if (age.isValid() && age.elapsed() < interval * 1000)
         return;
+    if (automaticDirs)
+        dirs = discover();
     songs.clear();
     error.clear();
     for (auto dir : dirs) {

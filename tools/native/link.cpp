@@ -242,7 +242,9 @@ Json manage(QString address, Json req, Stop stop, Notify notify) {
             unique.insert(key);
             total += QFileInfo(path).size();
         }
-        Link link(address, "/music", stop);
+        // A cancellation must still let the device discard its temporary upload.
+        bool aborting = false;
+        Link link(address, "/music", [&] { return !aborting && stop(); });
         auto cap = link.request("hello").value("music_capability").toString();
         if (cap == "sd_files_v2")
             link.request("file_auth", {{"pin", req["pin"]}});
@@ -289,6 +291,7 @@ Json manage(QString address, Json req, Stop stop, Notify notify) {
             }
         } catch (...) {
             try {
+                aborting = true;
                 link.request("music_abort");
             } catch (...) {
             }

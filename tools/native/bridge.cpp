@@ -51,7 +51,8 @@ int main(int argc, char **argv) {
                         Qt::QueuedConnection);
             },
             port, parser.value("api"), parser.isSet("demo"));
-        media->sync(url, {{"dir", prefs.value("lyrics_dir").toString()},
+        media->sync(url, {{"once", once},
+                          {"dir", prefs.value("lyrics_dir").toString()},
                           {"recursive", prefs.value("lyrics_recursive").toBool()},
                           {"interval", prefs.value("lyrics_scan_seconds", 2).toInt()}});
         if (preview > 0)

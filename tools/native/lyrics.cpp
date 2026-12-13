@@ -1,4 +1,4 @@
-// Native port of the bundled MIT QRC reader (see licenses/qrc).
+// Native port of the MIT QRC reader (see licenses/qrc).
 #include "lyrics.h"
 #include "qrc_tables.h"
 #include <zlib.h>
@@ -128,7 +128,7 @@ Array decodeLyrics(QString path) {
         throw QString("歌词不可读或超过 2 MB");
     auto bytes = f.readAll();
     auto text = QString::fromUtf8(bytes).trimmed();
-    if (!text.startsWith('<') && !text.startsWith('['))
+    if (!text.contains(QRegularExpression(R"(^(?:<\?xml|<QrcInfos|\[(?:[0-9]+[:,]|[A-Za-z]+:)))")))
         text = decrypt(bytes);
     QVector<Json> rows;
     QRegularExpression xml("LyricContent\\s*=\\s*\"([^\"]*)\"");

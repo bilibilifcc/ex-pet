@@ -435,10 +435,18 @@ void Media::run() {
                     auto obj = QJsonDocument::fromJson(fetch(http, endpoint + "/api/state")).object();
                     if (!obj.contains("lyrics"))
                         throw QString("本地媒体接口不可用");
-                    local.track = obj["track"].toObject();
-                    if (local.track.isEmpty())
-                        local.track = emptyTrack();
-                    local.lines = obj["lyrics"].toObject()["lines"].toArray();
+                    auto source = obj["track"].toObject();
+                    local.track = emptyTrack();
+                    for (auto it = source.begin(); it != source.end(); ++it)
+                        local.track[it.key()] = it.value();
+                    if (local.track["media_id"].toString().isEmpty())
+                        local.track["media_id"] =
+                            sha(QJsonDocument(Array{source["session_id"], source["title"], source["artist"],
+                                                    source["album"]})
+                                    .toJson(QJsonDocument::Compact));
+                    auto remoteLyrics = obj["lyrics"].toObject();
+                    local.mode = remoteLyrics["display_mode"].toString("original");
+                    local.lines = remoteLyrics["lines"].toArray();
                     local.offset = obj["offset_ms"].toInt();
                     auto key = obj["artwork"].toObject()["id"].toString();
                     if (key != local.coverId) {
@@ -489,7 +497,7 @@ void Media::run() {
                         {"message", "已连接 " + url + " · 正在同步"}});
             }
         } catch (QString e) {
-            if (e != "ui_busy") {
+            if (e != "ui_busy" || req["once"].toBool()) {
                 board.link.reset();
                 retry = start + 1000;
                 if (!stop())

@@ -24,7 +24,7 @@ int main(int argc, char **argv) {
     QByteArray uploaded, streamed;
     QString digest;
     int expected = 0, acks = 0, commits = 0;
-    bool authorized = false;
+    bool authorized = false, aborted = false;
     QObject::connect(&server, &QWebSocketServer::newConnection, &app, [&] {
         auto ws = server.nextPendingConnection();
         authorized = false;
@@ -68,6 +68,8 @@ int main(int argc, char **argv) {
                     ack["error"] = "access_denied";
                 } else if (type != "hello") {
                     check(authorized, "file operation before auth");
+                    if (type == "music_abort")
+                        aborted = true;
                     if (type == "music_begin") {
                         digest = data["sha256"].toString();
                         uploaded.clear();
@@ -105,6 +107,14 @@ int main(int argc, char **argv) {
     try {
         Json req{{"cmd", "upload"}, {"paths", Array{name}}, {"folder", "musics"}, {"pin", 123456}};
         check(manage(address, req, stop, notify)["event"] == "uploaded" && uploaded == bytes, "upload");
+        bool cancel = false;
+        try {
+            manage(
+                address, req, [&] { return cancel; }, [&](Json) { cancel = true; });
+        } catch (QString) {
+        }
+        check(aborted && commits == 1, "cancel upload");
+        uploaded = bytes;
         req["cmd"] = "file";
         req["name"] = "example.wav";
         req["action"] = "read";
