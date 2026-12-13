@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0.."
-set "APP=dist\LyricsScreen-native-win-x64\bin\LyricsBridge.exe"
-if not exist "%APP%" call scripts\build-host.cmd
+call scripts\resolve-host.cmd || exit /b 1
+set "APP=%HOST_DIR%\bin\LyricsBridge.exe"
 if not exist "%APP%" exit /b 1
 "%APP%" %*

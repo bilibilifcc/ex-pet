@@ -7,4 +7,4 @@ if "%~1"=="" (
     set "YUESHEFEI_DEVICE=%~1"
 )
 if not defined YUESHEFEI_DEVICE exit /b 1
-call "D:\Codes\桌宠制作\启动桌宠.bat"
+call "%~dp0run-gui.cmd"
