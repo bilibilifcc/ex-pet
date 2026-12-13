@@ -172,7 +172,7 @@ struct Local {
             if (demo) {
                 demoClock.start();
                 track = {{"title", "把此刻写成一行光"},
-                         {"artist", "LyricsScreen · 原创演示"},
+                         {"artist", "EX桌宠 · 原创演示"},
                          {"album", "LVGL / 1280 × 452"},
                          {"session_id", "demo"},
                          {"media_id", sha("demo")},

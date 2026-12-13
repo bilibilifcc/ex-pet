@@ -8,17 +8,19 @@
 
 ## 准备内存卡
 
-开机后的两个应用入口及触屏 Wi-Fi 配网见 [应用操作](APPS.md)。设置中可搜寻、选择网络并输入密码，成功后自动保存，无需先编辑 SD 卡配置。
+开机后的应用入口及触屏 Wi-Fi 配网见 [应用操作](APPS.md)。设置中可搜寻、选择网络并输入密码，成功后自动保存，无需先编辑 SD 卡配置。
 
 首次使用读卡器准备 SD 卡。运行时仅板端挂载 FAT。
 
 在屏幕“设置 → 文件管理”开启 10 分钟远程管理。在新上位机填入设备 IP，点击“Wi-Fi 文件”，输入六位连接码并刷新。支持管理音乐、字体、桌宠和时钟资源目录。请在可信局域网使用，WebSocket 不加密。传输结束可立即在屏幕关闭授权。
 
-将 `sdcard/fonts` 复制到 FAT32 内存卡根目录，并按 [联网指南](NETWORK.md) 将 `wifi.example.json` 改名为 `wifi.json`、填写路由器信息，最终应为：
+将 `sdcard/fonts`、`sdcard/clocks` 和 `sdcard/pet` 复制到 FAT32 内存卡根目录。也可按 [联网指南](NETWORK.md) 将 `wifi.example.json` 改名为 `wifi.json`、填写路由器信息，最终应为：
 
 ```text
 内存卡根目录/
-  wifi.json
+  wifi.json  （可选）
+  clocks/
+  pet/
   fonts/
     lyrics_regular.ttf
     lyrics_medium.ttf
@@ -45,7 +47,7 @@ scripts\prepare-sd.cmd G:\
 scripts\build.cmd
 ```
 
-环境入口为本机已有的 `D:\Environments\ESP32P4Env\activate.bat`。固件输出 `build\lyrics_p4.bin`。`sdkconfig.defaults` 固定旧版 P4、200MHz PSRAM 和 16 MiB Flash；factory 分区为 3 MiB。修改默认配置后应核对实际生成的 `sdkconfig`，不要删除既有配置文件。
+请先打开 ESP-IDF 5.5.4 终端，或设置 `LYRICS_IDF_ACTIVATE` 指向本机激活脚本。固件输出 `build\lyrics_p4.bin`。`sdkconfig.defaults` 固定旧版 P4、200MHz PSRAM 和 16 MiB Flash；factory 分区为 3 MiB。修改默认配置后应核对实际生成的 `sdkconfig`，不要删除既有配置文件。
 
 确认内存卡准备完成后，可执行：
 

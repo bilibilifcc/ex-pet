@@ -27,7 +27,7 @@ void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions ac
     body = localized ? lyrics_ui_body_font() : LV_FONT_DEFAULT;
     title = localized ? lyrics_ui_title_font() : LV_FONT_DEFAULT;
     home = monochrome::screen(small);
-    text(home, "Tick", 36, 24, 360, title);
+    text(home, localized ? "EX桌宠" : "ex-pet", 36, 24, 360, title);
     auto *status = lv_obj_create(home);
     lv_obj_remove_style_all(status);
     lv_obj_set_size(status, LV_SIZE_CONTENT, 32);

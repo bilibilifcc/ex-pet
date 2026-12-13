@@ -15,7 +15,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
                                 L"\\resources\\CHARACTER_CARD.md"}) {
         if (GetFileAttributesW((root + relative).c_str()) == INVALID_FILE_ATTRIBUTES) {
             MessageBoxW(nullptr, (std::wstring(L"请先完整解压程序目录。缺少文件\n") + relative).c_str(),
-                        L"歌词同步助手", MB_ICONERROR);
+                        L"EX桌宠", MB_ICONERROR);
             return 1;
         }
     }
@@ -27,7 +27,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION proc{};
     if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, root.c_str(), &startup, &proc)) {
-        MessageBoxW(nullptr,L"无法打开 bin\\Assistant.exe，请检查解压目录。",L"歌词同步助手",MB_ICONERROR);
+        MessageBoxW(nullptr,L"无法打开 bin\\Assistant.exe，请检查解压目录。",L"EX桌宠",MB_ICONERROR);
         return 1;
     }
     CloseHandle(proc.hThread);

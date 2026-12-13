@@ -8,8 +8,8 @@ import subprocess, psutil, time, win32pdh as pdh, re
 from concurrent.futures import ThreadPoolExecutor
 
 env = dict(os.environ, PYTHONUTF8="1")
-bundle = Path(sys.argv[1] if len(sys.argv) == 2 else "dist/LyricsScreen-native-win-x64").resolve()
-executable = bundle / "LyricsScreen.exe"
+bundle = Path(sys.argv[1] if len(sys.argv) == 2 else "dist/ex-pet-native-win-x64").resolve()
+executable = bundle / "ex-pet.exe"
 system = Path(os.environ["SystemRoot"])
 env["PATH"] = os.pathsep.join([str(system / "System32"), str(system)])
 for key in ("PYTHONHOME", "PYTHONPATH", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM"):

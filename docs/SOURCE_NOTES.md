@@ -1,5 +1,7 @@
 # 来源与移植范围
 
+当前桌面版本使用 [C++ Qt 实现](../tools/native)和[原生语音引擎](../desktop/voice)。下文的 Python 和 USB MSC 条目仅记录历史版本，现行文件管理走 Wi-Fi。
+
 ## C5 / WebSocket 接入（2026-10-25）
 
 - 板卡[产品资料页](https://www.wanglinfeng.fun/products/esp32p4.html)和用户提供的本地 `SCH_P4X_2026-10-13.pdf` 用于核对 P4/C5、SDIO、U14 与 USB 分工。网页和原理图含较新板型信息，不能替代当前工程指定的 P4 v1.3 基线。
@@ -25,7 +27,7 @@
 - LVGL 和 esp_lvgl_port 通过组件管理器获取，版本和校验由 `dependencies.lock` 固定。
 - USB MSC 使用与板级驱动相同的 TinyUSB 0.21.0~1。HS PHY 初始化参考原驱动 `main/usb_screen/app_usb.c`；标准 MSC 描述符参考本机 ESP-IDF 5.5.4 的 `examples/peripherals/usb/device/tusb_msc`。块设备读写及独占交接为本工程实现，未复用原驱动的 Flash assets 分区或向卡写入预置内容。
 
-原有两个参考工程均保持原状态，本工程不依赖其源文件路径。只有电脑预览构建继续使用现有 `D:\Codes\Lvglsim` 的 LVGL 源码；如移动机器，应通过 CMake 的 `LVGL_SOURCE_DIR` 指定新的位置，并更新本机工具入口路径。
+原有两个参考工程均保持原状态，本工程不依赖其源文件路径。电脑预览构建自动获取锁定的 LVGL 源码，也可通过 CMake 的 `LVGL_SOURCE_DIR` 指定本地目录。
 
 ## IconPark 界面图标（2026-11-01）
 

@@ -347,7 +347,7 @@ class Assistant : public QWidget {
                                 .arg(ink, bg, card, edge, muted, accent, dark ? "#efbddc" : accent));
     }
     void mainUi() {
-        setWindowTitle(petName + " · 歌词同步助手");
+        setWindowTitle(petName + " · EX桌宠");
         setObjectName("home");
         resize(660, 650);
         auto box = new QVBoxLayout(this);
@@ -893,7 +893,7 @@ class Assistant : public QWidget {
         menu.addAction("停止语音", this, [this] { send("stop"); });
         menu.addAction("退出", this, [this] { shutdown(); });
         tray.setIcon(qApp->windowIcon());
-        tray.setToolTip(petName + " · 歌词同步助手");
+        tray.setToolTip(petName + " · EX桌宠");
         tray.setContextMenu(&menu);
         connect(&tray, &QSystemTrayIcon::activated, this, [this](auto reason) {
             if (reason == QSystemTrayIcon::Trigger)
