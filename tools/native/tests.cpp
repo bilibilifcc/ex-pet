@@ -1,4 +1,4 @@
-#include "lyrics.h"
+#include "link.h"
 static void check(bool value, const char *test) {
     if (!value)
         qFatal("failed: %s", test);
@@ -12,6 +12,17 @@ int main(int argc, char **argv) {
         check(f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size(), "write fixture");
     };
     try {
+        check(normalizeUrl("192.168.1.2:88") == "ws://192.168.1.2:88/ws", "address");
+        auto bytes = frame({{"type", "hello"}, {"seq", 1}});
+        check(unframe(bytes)["seq"] == 1, "LYR1");
+        bytes[13] = 'X';
+        bool rejected = false;
+        try {
+            unframe(bytes);
+        } catch (QString) {
+            rejected = true;
+        }
+        check(rejected, "CRC");
         // Fixed vector produced by the pre-migration QRC encoder.
         save(path, QByteArray::fromHex("4ecdae735f886d4e4c1687688f1eb407f32da1d1ab8d31a54e391e44d20988a45562b"
                                        "7ec00c05a9849bb92802b51a644"));
