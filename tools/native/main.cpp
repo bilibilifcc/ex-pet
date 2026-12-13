@@ -1,3 +1,4 @@
+#include "character.h"
 #include "service.h"
 #include <QtWidgets>
 #include <QLocalServer>
@@ -12,7 +13,7 @@ using Json = QJsonObject;
 using Action = std::function<void()>;
 const QString version = "1.0.0";
 QString root, assets;
-bool portable;
+QString petName;
 bool testing;
 QPushButton *button(QString title, Action action, QString style = {}) {
     auto b = new QPushButton(title);
@@ -74,7 +75,7 @@ class Pet : public QLabel {
 };
 class ChatTitle final : public QLabel {
   public:
-    ChatTitle() : QLabel("月社妃") {
+    ChatTitle() : QLabel(petName) {
         setObjectName("title");
         setCursor(Qt::SizeAllCursor);
     }
@@ -152,6 +153,7 @@ class Assistant : public QWidget {
     QString emotion = "neutral";
     QPixmap picture;
     QString acceleration;
+    bool voiceAvailable = false;
     bool hasKey = false;
     void send(QString cmd, Json data = {}) {
         data.insert("cmd", cmd);
@@ -341,7 +343,7 @@ class Assistant : public QWidget {
                                 .arg(ink, bg, card, edge, muted, accent, dark ? "#efbddc" : accent));
     }
     void mainUi() {
-        setWindowTitle("月社妃 · 歌词同步助手");
+        setWindowTitle(petName + " · 歌词同步助手");
         setObjectName("home");
         resize(660, 650);
         auto box = new QVBoxLayout(this);
@@ -352,14 +354,14 @@ class Assistant : public QWidget {
         auto icon = new QLabel;
         icon->setPixmap(qApp->windowIcon().pixmap(38));
         header->addWidget(icon);
-        header->addWidget(label("月社妃", "title"));
+        header->addWidget(label(petName, "title"));
         header->addStretch();
         header->addWidget(button("设置", [this] { showSettings(); }));
         header->addWidget(button("帮助", [this] { showHelp(); }));
         header->addWidget(button("全部收起", [this] { collapse(); }));
         auto connection = new QHBoxLayout;
         box->addLayout(connection);
-        address->setText(prefs.value("websocket_url").toString());
+        address->setText(qEnvironmentVariable("YUESHEFEI_DEVICE", prefs.value("websocket_url").toString()));
         address->setPlaceholderText("屏幕 IP 地址");
         connection->addWidget(address);
         connect(address, &QLineEdit::editingFinished, this, [this] {
@@ -608,6 +610,10 @@ class Assistant : public QWidget {
             break;
         }
         case 3:
+            if (!voiceAvailable) {
+                row("语音资源", label("未安装", "muted"));
+                break;
+            }
             toggle("启用语音", "tts_enabled");
             number("语速调整", "tts_rate", -1, 1, 0.05);
             number("电脑音量", "tts_volume", 0, 1, 0.05);
@@ -616,7 +622,8 @@ class Assistant : public QWidget {
             break;
         case 4:
             toggle("主动搭话", "active_enabled");
-            toggle("主动时朗读", "active_voice");
+            if (voiceAvailable)
+                toggle("主动时朗读", "active_voice");
             toggle("允许搭话时发送屏幕截图", "active_screen_enabled");
             edit("视觉模型", "vision_model");
             number("最短间隔（分钟）", "active_min_minutes", 1, 1440);
@@ -640,7 +647,7 @@ class Assistant : public QWidget {
             return;
         }
         if (!categories) {
-            settings.setWindowTitle("月社妃 · 设置");
+            settings.setWindowTitle(petName + " · 设置");
             settings.resize(740, 530);
             auto layout = new QHBoxLayout(&settings);
             layout->setContentsMargins(16, 16, 16, 16);
@@ -662,7 +669,7 @@ class Assistant : public QWidget {
     }
     void showHelp() {
         if (!help.layout()) {
-            help.setWindowTitle("月社妃 · 帮助");
+            help.setWindowTitle(petName + " · 帮助");
             help.resize(680, 510);
             auto layout = new QVBoxLayout(&help);
             auto tabs = new QTabWidget;
@@ -675,7 +682,7 @@ class Assistant : public QWidget {
             add("快速开始",
                 R"(<h2>歌词同步</h2><ol><li>将电脑和屏幕连接到同一局域网。在屏幕的设置 → 文件管理中查看本机 IP。</li><li>在主窗口输入 IP，点击连接。打开 QQ 音乐并播放歌曲。</li><li>没有歌词时，在设置 → 歌词与同步中选择 QQ 音乐的 QRC 缓存目录。分目录存放请开启搜索子目录。</li></ol><h3>时间校准</h3><p>正偏移让歌词提前，负偏移让歌词延后。点击归零恢复。语言和步长在设置中选择，修改直接生效。</p><h3>窗口与托盘</h3><p>关闭或最小化主窗口会保留后台同步。全部收起隐藏桌宠和对话。单击托盘恢复助手，右键可完全退出。</p>)");
             add("桌宠与语音",
-                R"(<h2>月社妃</h2><p>在对话设置填入 API Key。点击桌宠展开对话，关闭锁定右下角后可拖动角色。右键打开菜单。</p><p>主动搭话不会打开窗口。允许屏幕截图后，主动搭话会把当前屏幕图像发给已配置的视觉模型。关闭该选项即停止发送。免打扰开始和结束相同时不限制时段。</p><p>本机 CPU 生成日语音频。填有设备地址时向歌词屏发送台词和语音，清空地址后使用电脑扬声器。设备音量由屏幕控制，单句最长 40 秒。</p>)");
+                QString("<h2>") + petName.toHtmlEscaped() + R"(</h2><p>在对话设置填入 API Key。点击桌宠展开对话，关闭锁定右下角后可拖动角色。右键打开菜单。</p><p>主动搭话不会打开窗口。允许屏幕截图后，主动搭话会把当前屏幕图像发给已配置的视觉模型。关闭该选项即停止发送。免打扰开始和结束相同时不限制时段。</p><p>本机 CPU 生成日语音频。填有设备地址时向歌词屏发送台词和语音，清空地址后使用电脑扬声器。设备音量由屏幕控制，单句最长 40 秒。</p>)");
             add("Wi-Fi 文件",
                 R"(<h2>管理内存卡</h2><p>打开屏幕设置 → 文件管理，开启 10 分钟远程管理。在电脑的 Wi-Fi 文件窗口输入六位连接码，刷新目录。仅在可信局域网操作，传输未加密。</p><p>支持上传、下载、改名和删除。音乐可携带同名歌词，QRC 自动转换。不能覆盖同名文件，播放中的文件请先停止播放。操作其他文件时可以继续听歌。</p><p>请先备份原资源，替换字体或立绘后重启屏幕。USB 仅保留调试和烧录。缺少启动字体时使用读卡器恢复。</p>)");
             add("版本记录",
@@ -813,7 +820,7 @@ class Assistant : public QWidget {
         history->verticalScrollBar()->setValue(history->verticalScrollBar()->maximum());
     }
     void petUi() {
-        chat.setWindowTitle("月社妃");
+        chat.setWindowTitle(petName);
         chat.setObjectName("chat");
         chat.setAttribute(Qt::WA_TranslucentBackground);
         chat.resize(392, 330);
@@ -882,7 +889,7 @@ class Assistant : public QWidget {
         menu.addAction("停止语音", this, [this] { send("stop"); });
         menu.addAction("退出", this, [this] { shutdown(); });
         tray.setIcon(qApp->windowIcon());
-        tray.setToolTip("月社妃 · 歌词同步助手");
+        tray.setToolTip(petName + " · 歌词同步助手");
         tray.setContextMenu(&menu);
         connect(&tray, &QSystemTrayIcon::activated, this, [this](auto reason) {
             if (reason == QSystemTrayIcon::Trigger)
@@ -914,13 +921,14 @@ class Assistant : public QWidget {
         if (event == "init") {
             cfg = m["settings"].toObject();
             initialized = true;
+            voiceAvailable = m["voiceAvailable"].toBool();
             acceleration = m["cpu"].toString();
             hasKey = m["key"].toBool();
             theme();
             character();
             for (auto entry : m["history"].toArray()) {
                 auto o = entry.toObject();
-                message(o["role"] == "assistant" ? "月社妃" : cfg["user_name"].toString(),
+                message(o["role"] == "assistant" ? petName : cfg["user_name"].toString(),
                         o["content"].toString());
             }
             petWanted = prefs.value("auto_pet", true).toBool();
@@ -977,7 +985,7 @@ class Assistant : public QWidget {
             // A background reply may update an existing view but never changes visibility or focus.
             emotion = m["emotion"].toString();
             character();
-            message("月社妃", m["text"].toString());
+            message(petName, m["text"].toString());
         } else if (event == "cleared")
             history->clear();
         else if (event == "play") {
@@ -1043,6 +1051,10 @@ class Assistant : public QWidget {
 
     int testIndex = 0;
     void testVoice() {
+        if (!voiceAvailable) {
+            shutdown();
+            return;
+        }
         const QStringList texts = {"おかえり。今日も一日、お疲れさま。",
                                    "ねえ、少し休憩しない？温かいお茶を用意したから、一緒にゆっくりしようよ。",
                                    "窓の外を見て。雨が上がって、空にきれいな虹が出ているよ。今日は少し遠回り"
@@ -1060,7 +1072,7 @@ class Assistant : public QWidget {
     void selfTest() {
         if (!QSslSocket::supportsSsl())
             qFatal("missing TLS backend");
-        if (!acceleration.endsWith("（自动）") || cfg["model"].toString().isEmpty() ||
+        if ((voiceAvailable && !acceleration.endsWith("（自动）")) || cfg["model"].toString().isEmpty() ||
             !cfg.contains("active_enabled"))
             qFatal("missing engine or settings");
         collapse();
@@ -1118,7 +1130,7 @@ class Assistant : public QWidget {
         backend = std::make_unique<Service>(root, testing, [this](Json event) { receive(event); });
         backend->init();
         if (testing)
-            QTimer::singleShot(60000, this, [this] { shutdown(); });
+            QTimer::singleShot(190000, this, [this] { qFatal("self-test timeout"); });
     }
     void shutdown() {
         if (closing)
@@ -1157,8 +1169,8 @@ int main(int argc, char **argv) {
     app.setQuitOnLastWindowClosed(false);
     app.setApplicationVersion(version);
     root = QDir::cleanPath(app.applicationDirPath() + "/..");
-    portable = QFileInfo::exists(app.applicationDirPath() + "/qt.conf");
-    assets = portable ? root + "/resources/assets" : QDir::cleanPath(root + "/../../桌宠制作/assets");
+    petName = characterName(root);
+    assets = root + "/resources/assets";
     app.setWindowIcon(QIcon(assets + "/icon.png"));
     testing = app.arguments().contains("--self-test");
     if (testing)

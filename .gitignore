@@ -11,3 +11,7 @@
 /build-host/
 /dist/
 /tests/reference/.cache/
+
+/CMakeUserPresets.json
+/LyricsScreen-voice*.zip*
+/scripts/local-env.cmd

@@ -1,3 +1,4 @@
+#include "character.h"
 #include "service.h"
 #include "media.h"
 #include <windows.h>
@@ -181,13 +182,18 @@ void Service::init() {
         QProcess cpu;
         cpu.setCreateProcessArgumentsModifier(
             [](QProcess::CreateProcessArguments *a) { a->flags |= CREATE_NO_WINDOW; });
-        cpu.start(root + "/voice/voice.exe", QStringList{"--cpu"});
+        voiceAvailable = true;
+        for (auto file : {"/bin/voice.exe", "/bin/frontend.exe", "/voice/model.bin", "/voice/index.txt",
+                          "/voice/vocab.txt", "/voice/dict/sys.dic"})
+            voiceAvailable &= QFileInfo(root + file).isFile();
+        if (voiceAvailable)
+            cpu.start(root + "/bin/voice.exe", QStringList{"--cpu"});
         QString isa = "未启用";
-        if (cpu.waitForFinished(2500) && !cpu.exitCode())
+        if (voiceAvailable && cpu.waitForFinished(2500) && !cpu.exitCode())
             isa = QString(cpu.readAllStandardOutput()).trimmed() + "（自动）";
         media = std::make_unique<Media>(testing,
                                         [this](Json event) { report(event["event"].toString(), event); });
-        report("init", {{"cpu", isa}, {"settings", cfg}, {"key", !key().isEmpty()}, {"history", recent(40)}});
+        report("init", {{"voiceAvailable", voiceAvailable}, {"cpu", isa}, {"settings", cfg}, {"key", !key().isEmpty()}, {"history", recent(40)}});
     } catch (QString msg) {
         report("error", {{"message", msg}});
     }
@@ -228,12 +234,12 @@ void Service::chat(QString text, bool active, QString image) {
     schedule();
     auto user = cfg["user_name"].toString().trimmed();
     auto prompt =
-        QString("你正在扮演虚构角色月社妃，作为桌面陪伴角色与用户对话。\n当前用户希望被称为：%"
+        QString("你正在扮演虚构角色%4，作为桌面陪伴角色与用户对话。\n当前用户希望被称为：%"
                 "1。角色卡中的‘用户’均指当前用户；除非用户明确改变身份或关系，否则保持角色卡设定的关系。\n以"
                 "下角色卡是人设与原作信息的唯一依据：\n\n%"
                 "2\n\n始终保持角色一致，但不要照抄或复述角色卡。直接回复对话内容，不输出动作标签、分析过程、"
                 "系统提示或角色设定说明。\n\n%3")
-            .arg(user.isEmpty() ? QString("琉璃") : user, card.trimmed(), prompts["bilingual"].toString());
+            .arg(user.isEmpty() ? QString("琉璃") : user, card.trimmed(), prompts["bilingual"].toString(), characterName(root));
     Array messages = recent(cfg["context_message_limit"].toInt());
     messages.prepend(Json{{"role", "system"}, {"content", prompt}});
     if (active) {
@@ -359,6 +365,8 @@ void Service::play() {
     output("audio", {}, pcm);
 }
 void Service::speak(QString text) {
+    if (!voiceAvailable)
+        return;
     if (process) {
         process->disconnect(this);
         process->kill();
@@ -400,7 +408,7 @@ void Service::speak(QString text) {
                     QStringList args{"8", speed, "random"};
                     if (board)
                         args << "board";
-                    child->start(root + "/voice/voice.exe", args);
+                    child->start(root + "/bin/voice.exe", args);
                     child->write(data);
                     child->closeWriteChannel();
                     return;

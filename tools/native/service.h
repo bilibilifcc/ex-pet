@@ -7,6 +7,7 @@ class Media;
 class Service : public QObject {
     QTemporaryDir temp;
     QString root, profile, address, card, audio;
+    bool voiceAvailable = false;
     bool testing, transferring = false, closing = false;
     Notify notify;
     Json cfg, prompts;

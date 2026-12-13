@@ -3,19 +3,16 @@
   "configurePresets": [
     {
       "name":"simulator",
-      "generator":"Visual Studio 16 2019",
       "architecture":"x64",
       "binaryDir":"${sourceDir}/build-host/preview",
       "cacheVariables":{"LYRICS_SIMULATOR":"ON"}
     },
     {
       "name": "desktop",
-      "generator": "Visual Studio 16 2019",
       "architecture": "x64",
-      "binaryDir": "${sourceDir}/build-host/cmake",
+      "binaryDir": "${sourceDir}/build-host/desktop",
       "cacheVariables": {
-        "LYRICS_DESKTOP": "ON",
-        "CMAKE_INSTALL_PREFIX": "${sourceDir}/dist/LyricsScreen-native-win-x64"
+        "LYRICS_DESKTOP": "ON"
       }
     },
     {
@@ -23,8 +20,7 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
-        "LYRICS_DESKTOP": "OFF",
-        "CMAKE_MAKE_PROGRAM": "D:/Environments/ESP32P4Env/tools/tools/ninja/1.12.1/ninja.exe"
+        "LYRICS_DESKTOP": "OFF"
       }
     }
   ],
