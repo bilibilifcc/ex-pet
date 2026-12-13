@@ -120,6 +120,10 @@ void Service::log(QString msg) {
         report("log", {{"message", msg}});
 }
 QString Service::key() const {
+#ifdef LYRICS_MOCK_CHAT
+    if (testing && QUrl(cfg["api_base_url"].toString()).host() == "127.0.0.1")
+        return "offline-test";
+#endif
     if (testing)
         return {};
     auto result = qEnvironmentVariable("DEEPSEEK_API_KEY").trimmed();
