@@ -12,7 +12,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
     root.resize(root.find_last_of(L'\\'));
     const auto exe = root + L"\\bin\\Assistant.exe";
     for (const auto relative : {L"\\bin\\Assistant.exe", L"\\bin\\platforms\\qwindows.dll",
-                                L"\\runtime\\host\\pythonw.exe", L"\\tools\\native_service.py",
                                 L"\\resources\\CHARACTER_CARD.md"}) {
         if (GetFileAttributesW((root + relative).c_str()) == INVALID_FILE_ATTRIBUTES) {
             MessageBoxW(nullptr, (std::wstring(L"请先完整解压程序目录。缺少文件\n") + relative).c_str(),

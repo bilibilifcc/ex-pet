@@ -1,3 +1,4 @@
+#include "service.h"
 #include <QtWidgets>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -89,8 +90,7 @@ class ChatTitle final : public QLabel {
 
 class Assistant : public QWidget {
     QSettings prefs;
-    QProcess backend;
-    QByteArray buffer;
+    std::unique_ptr<Service> backend;
     Json cfg;
     bool initialized = false, linked = false, closing = false, petWanted = false, chatWanted = false,
          blocked = false;
@@ -113,7 +113,7 @@ class Assistant : public QWidget {
         audio.setFileName(path);
         if (!audio.open(QIODevice::ReadOnly))
             return;
-        // All local synthesis files are PCM16 mono WAVs written by cpu_voice.py.
+        // All local synthesis files are PCM16 mono WAVs from the native voice worker.
         auto header = audio.read(44);
         if (header.size() != 44 || header.mid(36, 4) != "data") {
             audio.close();
@@ -154,14 +154,17 @@ class Assistant : public QWidget {
     bool hasKey = false;
     void send(QString cmd, Json data = {}) {
         data.insert("cmd", cmd);
-        if (backend.state() == QProcess::Running)
-            backend.write(QJsonDocument(data).toJson(QJsonDocument::Compact) + "\n");
+        if (backend)
+            backend->dispatch(data);
     }
     void sync() {
         prefs.sync();
         auto n = prefs.value("offset_ms", 0).toInt();
         offset->setText(QString("%1%2 ms").arg(n > 0 ? "+" : "").arg(n));
         send("sync", {{"address", address->text().trimmed()},
+                      {"dir", prefs.value("lyrics_dir").toString()},
+                      {"recursive", prefs.value("lyrics_recursive", false).toBool()},
+                      {"interval", prefs.value("lyrics_scan_seconds", 2).toInt()},
                       {"mode", prefs.value("language_mode", "original").toString()},
                       {"offset", n},
                       {"connected", linked}});
@@ -826,7 +829,8 @@ class Assistant : public QWidget {
         bar->addWidget(button("回放", [this] { send("replay"); }));
         bar->addWidget(button("停止", [this] { send("stop"); }));
         bar->addWidget(button("设置", [this] { showSettings(); }));
-        auto closeChat = button("×", [this] { chat.reject(); }, "chatClose");
+        auto closeChat = button(
+            "×", [this] { chat.reject(); }, "chatClose");
         closeChat->setFixedSize(30, 30);
         closeChat->setToolTip("关闭对话");
         closeChat->setAccessibleName("关闭对话");
@@ -1053,6 +1057,9 @@ class Assistant : public QWidget {
         });
     }
     void selfTest() {
+        if (!acceleration.endsWith("（自动）") || cfg["model"].toString().isEmpty() ||
+            !cfg.contains("active_enabled"))
+            qFatal("missing engine or settings");
         collapse();
         receive({{"event", "reply"}, {"active", true}, {"text", "测试"}, {"emotion", "happy"}});
         if (pet.isVisible() || chat.isVisible())
@@ -1105,58 +1112,8 @@ class Assistant : public QWidget {
         mainUi();
         petUi();
         theme();
-        auto env = QProcessEnvironment::systemEnvironment();
-        env.insert("PYTHONUTF8", "1");
-        env.insert("PYTHONIOENCODING", "utf-8");
-        if (testing) {
-            env.insert("USERPROFILE", root + "/.cache/native-test");
-            env.insert("LOCALAPPDATA", root + "/.cache/native-test");
-            env.insert("PYTHON_KEYRING_BACKEND", "keyring.backends.null.Keyring");
-            env.remove("DEEPSEEK_API_KEY");
-            env.insert("LYRICS_NATIVE_TEST", "1");
-        } else
-            env.remove("LYRICS_NATIVE_TEST");
-        if (portable) {
-            env.insert("PATH", QDir::toNativeSeparators(root + "/runtime/node") + ";" +
-                               env.value("SystemRoot") + "\\System32;" + env.value("SystemRoot"));
-            env.insert("YUESHEFEI_TTS_ROOT", root + "/voice");
-            env.insert("YUESHEFEI_TTS_PYTHON", root + "/runtime/speech/python.exe");
-            env.remove("YUESHEFEI_TTS_ENGINE");
-            env.remove("PYTHONPATH");
-            env.remove("PYTHONHOME");
-        }
-        backend.setProcessEnvironment(env);
-        backend.setWorkingDirectory(root);
-        connect(&backend, &QProcess::readyReadStandardOutput, this, [this] {
-            buffer += backend.readAllStandardOutput();
-            int i;
-            while ((i = buffer.indexOf('\n')) >= 0) {
-                auto data = buffer.left(i);
-                buffer.remove(0, i + 1);
-                auto doc = QJsonDocument::fromJson(data);
-                if (doc.isObject())
-                    receive(doc.object());
-            }
-        });
-        connect(&backend, &QProcess::readyReadStandardError, this, [this] {
-            auto data = backend.readAllStandardError();
-            log->appendPlainText(QString::fromUtf8(data));
-            if (testing) {
-                QFile err(root + "/.cache/native-test.log");
-                err.open(QIODevice::WriteOnly | QIODevice::Append);
-                err.write(data);
-            }
-        });
-        connect(&backend, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this] {
-            if (!closing) {
-                status->setText("服务已停止，请查看日志");
-                if (testing)
-                    qApp->exit(2);
-            }
-        });
-        connect(&backend, &QProcess::errorOccurred, this, [this] { status->setText(backend.errorString()); });
-        const QString python = root + (portable ? "/runtime/host/pythonw.exe" : "/.venv/Scripts/pythonw.exe");
-        backend.start(python, {"-X", "utf8", "-B", "-u", root + "/tools/native_service.py"});
+        backend = std::make_unique<Service>(root, testing, [this](Json event) { receive(event); });
+        backend->init();
         if (testing)
             QTimer::singleShot(60000, this, [this] { shutdown(); });
     }
@@ -1168,12 +1125,7 @@ class Assistant : public QWidget {
         foreground.stop();
         tray.hide();
         silence();
-        send("exit");
-        backend.closeWriteChannel();
-        if (!backend.waitForFinished(5500)) {
-            backend.kill();
-            backend.waitForFinished(1500);
-        }
+        backend.reset();
         qApp->quit();
     }
     void restore() { showMain(); }

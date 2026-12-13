@@ -243,7 +243,7 @@ Json manage(QString address, Json req, Stop stop, Notify notify) {
             total += QFileInfo(path).size();
         }
         Link link(address, "/music", stop);
-        auto cap = link.request("hello")["music_capability"];
+        auto cap = link.request("hello").value("music_capability").toString();
         if (cap == "sd_files_v2")
             link.request("file_auth", {{"pin", req["pin"]}});
         else if (cap != "sd_music_v1" || !music)
