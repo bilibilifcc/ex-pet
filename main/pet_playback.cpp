@@ -156,4 +156,3 @@ bool pet_playback_stream(pet_audio::Stream *stream) {
 uint32_t pet_playback_stack_free() {
     return worker_task ? uxTaskGetStackHighWaterMark(worker_task) : 0;
 }
-

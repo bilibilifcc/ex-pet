@@ -5,7 +5,7 @@ idf_component_register(
         "storage.c" "transport.cpp" "artwork_transfer.cpp"
         "pet_playback.cpp" "pet_codec.cpp" "music_transfer.cpp" "axs15260_6_2in_lcd.c"
         "../common/lyrics_ui.cpp" "../common/clock_ui.cpp"
-        "../common/app_ui.cpp" "../common/app_manager.cpp" "../common/app_icons.cpp"
+        "../common/app_ui.cpp" "../common/launcher.cpp" "../common/app_manager.cpp" "../common/app_icons.cpp"
         "../common/apps/app_registry.cpp" "../common/apps/settings_app.cpp"
     INCLUDE_DIRS "." "../common"
     REQUIRES esp_lcd esp_lcd_axs15260 esp_lvgl_port lvgl json fatfs sdmmc

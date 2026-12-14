@@ -13,13 +13,13 @@ void lyrics_leave() { lyrics_ui_set_active(false); }
 lv_obj_t *clock() { clock_ui_create(services.clock); return clock_ui_screen(); }
 
 const AppDefinition definitions[] = {
-    {"settings", "设置", "Settings", AppIcon::Settings, "Wi-Fi / 时钟 / 文件", "Wi-Fi / Clock / Files",
-        settings, settings_app_enter, settings_app_leave},
+    {"pet", "桌宠", "Companion", AppIcon::Pet, "月社妃", "Yueshefei", pet_ui_create, nullptr, nullptr},
     {"lyrics", "歌词", "Lyrics", AppIcon::Lyrics, "上位机实时同步", "Live lyrics",
         lyrics, lyrics_enter, lyrics_leave, lyrics_ready},
     {"clock", "时钟", "Clock", AppIcon::Clock, "自动校时 / 多种风格", "Network time / Styles",
         clock, clock_ui_enter, clock_ui_leave},
-    {"pet", "桌宠", "Companion", AppIcon::Pet, "月社妃", "Yueshefei", pet_ui_create, nullptr, nullptr},
+    {"settings", "设置", "Settings", AppIcon::Settings, "Wi-Fi / 时钟 / 文件", "Wi-Fi / Clock / Files",
+        settings, settings_app_enter, settings_app_leave},
 };
 } // namespace
 

@@ -2,6 +2,7 @@
 #include <cstring>
 
 namespace {
+constexpr int edge_width = 24;
 constexpr size_t max_apps = 16, max_pages = 32;
 struct Application { const AppDefinition *definition; lv_obj_t *root; } apps[max_apps];
 struct Page {
@@ -45,11 +46,12 @@ void edge_swipe(lv_event_t *event) {
     page->tracking = false;
     lv_point_t point;
     lv_indev_get_point(input, &point);
-    const int left = page->start.x - point.x;
+    const int dx = point.x - page->start.x;
+    const int inward = page->start.x < edge_width ? dx : -dx;
     const int width = lv_display_get_horizontal_resolution(lv_indev_get_display(input));
     // 仅松手时看最终净位移，阈值为逻辑屏幕宽度的1/10（向上取整）。
     // 已经抬手，不再设置wait_release，避免吞掉下一次正常触摸。
-    if (width > 0 && left >= (width + 9) / 10) {
+    if (width > 0 && inward > 0 && inward >= (width + 9) / 10) {
         if (page->back) page->back();
         else app_manager_home();
         return;
@@ -82,21 +84,19 @@ bool app_manager_bind_page(const char *id, lv_obj_t *screen, bool edge_back, voi
     // LVGL 在旧页 UNLOADED 前发送新页 LOADED；提前 leave，保证同应用换页时顺序正确。
     lv_obj_add_event_cb(screen, page_event, LV_EVENT_SCREEN_UNLOAD_START, app);
     if (edge_back) {
-        // 在逻辑屏幕的最右24px保留手势起点。PRESS_LOCK让手指离开窄条后仍由本对象接收。
-        // 控件层捕获比全局GESTURE更早，也不会把手势变成滑条拖动或列表滚动。
-        auto *edge = lv_obj_create(screen);
-        lv_obj_remove_style_all(edge);
-        lv_obj_set_size(edge, 24, lv_pct(100));
-        lv_obj_align(edge, LV_ALIGN_RIGHT_MID, 0, 0);
-        lv_obj_add_flag(edge, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_flag(edge, LV_OBJ_FLAG_PRESS_LOCK);
-        lv_obj_add_flag(edge, LV_OBJ_FLAG_IGNORE_LAYOUT);
-        lv_obj_remove_flag(edge, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_remove_flag(edge, LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
-        lv_obj_remove_flag(edge, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
-        lv_obj_remove_flag(edge, LV_OBJ_FLAG_EVENT_BUBBLE);
-        lv_obj_remove_flag(edge, LV_OBJ_FLAG_GESTURE_BUBBLE);
-        lv_obj_add_event_cb(edge, edge_swipe, LV_EVENT_ALL, page);
+        // 两侧独立的 24px 热区共用同一返回回调。离开热区仍由 PRESS_LOCK 跟踪。
+        const lv_align_t sides[] = {LV_ALIGN_LEFT_MID, LV_ALIGN_RIGHT_MID};
+        for (auto side : sides) {
+            auto *edge = lv_obj_create(screen);
+            lv_obj_remove_style_all(edge);
+            lv_obj_set_size(edge, edge_width, lv_pct(100));
+            lv_obj_align(edge, side, 0, 0);
+            lv_obj_add_flag(edge, lv_obj_flag_t(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK | LV_OBJ_FLAG_IGNORE_LAYOUT));
+            lv_obj_remove_flag(edge, lv_obj_flag_t(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_CHAIN_HOR |
+                                     LV_OBJ_FLAG_SCROLL_CHAIN_VER | LV_OBJ_FLAG_EVENT_BUBBLE |
+                                     LV_OBJ_FLAG_GESTURE_BUBBLE));
+            lv_obj_add_event_cb(edge, edge_swipe, LV_EVENT_ALL, page);
+        }
     }
     return true;
 }

@@ -1,3 +1,4 @@
+#include "launcher.h"
 #include "monochrome_theme.h"
 #include "app_ui.h"
 #include "app_manager.h"
@@ -11,12 +12,9 @@
 namespace {
 using namespace monochrome;
 lv_obj_t *home, *wifi_icon, *battery_fill, *battery_caption, *battery_charge;
-const lv_font_t *small, *body, *title;
+const lv_font_t *small, *title;
 bool localized;
-void open_application(lv_event_t *event) {
-    const auto *app = static_cast<const AppDefinition *>(lv_event_get_user_data(event));
-    app_manager_open(app->id);
-}
+
 }
 
 void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions actions,
@@ -24,10 +22,8 @@ void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions ac
     lyrics_ui_set_active(false);
     localized = lyrics_ui_small_font() != nullptr;
     small = localized ? lyrics_ui_small_font() : LV_FONT_DEFAULT;
-    body = localized ? lyrics_ui_body_font() : LV_FONT_DEFAULT;
     title = localized ? lyrics_ui_title_font() : LV_FONT_DEFAULT;
     home = monochrome::screen(small);
-    text(home, localized ? "EX桌宠" : "ex-pet", 36, 24, 360, title);
     auto *status = lv_obj_create(home);
     lv_obj_remove_style_all(status);
     lv_obj_set_size(status, LV_SIZE_CONTENT, 32);
@@ -67,44 +63,8 @@ void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions ac
     app_registry_configure({lyrics_screen, lyrics_ready, actions, clock, storage_ready, display, battery_actions, power_actions});
     size_t count = 0;
     const auto *definitions = app_registry(count);
-    LV_ASSERT(app_manager_init(home, definitions, count));
-    static const int32_t columns[] = {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
-    static int32_t rows[5]; // 最多16个应用，每行4个。
-    const size_t row_count = (count + 3) / 4;
-    for (size_t i = 0; i < row_count; ++i) rows[i] = 190;
-    rows[row_count] = LV_GRID_TEMPLATE_LAST;
-    auto *launcher = lv_obj_create(home);
-    lv_obj_remove_style_all(launcher);
-    lv_obj_set_pos(launcher, 36, 96);
-    lv_obj_set_size(launcher, 1208, 328);
-    lv_obj_set_layout(launcher, LV_LAYOUT_GRID);
-    lv_obj_set_grid_dsc_array(launcher, columns, rows);
-    lv_obj_set_style_pad_column(launcher, 24, 0);
-    lv_obj_set_style_pad_row(launcher, 22, 0);
-    lv_obj_set_style_pad_bottom(launcher, 8, 0);
-    lv_obj_set_scroll_dir(launcher, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(launcher, LV_SCROLLBAR_MODE_AUTO);
-    scrollbar(launcher);
-    for (size_t i = 0; i < count; ++i) {
-        const auto &app = definitions[i];
-        auto *item = lv_obj_create(launcher);
-        lv_obj_remove_style_all(item);
-        lv_obj_remove_flag(item, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_grid_cell(item, LV_GRID_ALIGN_STRETCH, i % 4, 1, LV_GRID_ALIGN_STRETCH, i / 4, 1);
-        lv_obj_add_flag(item, LV_OBJ_FLAG_CLICKABLE);
-        if (app.available && !app.available()) {
-            lv_obj_add_state(item, LV_STATE_DISABLED);
-            lv_obj_set_style_opa(item, LV_OPA_40, LV_STATE_DISABLED);
-        }
-        lv_obj_add_event_cb(item, open_application, LV_EVENT_CLICKED, const_cast<AppDefinition *>(&app));
-        auto *tile = card(item, 0, 0, 104, 104);
-        lv_obj_set_style_radius(tile, 26, 0);
-        lv_obj_align(tile, LV_ALIGN_TOP_MID, 0, 14);
-        lv_obj_center(app_icon_create(tile, app.icon, 64));
-        auto *name = text(item, localized ? app.name_cn : app.name_en, 0, 136, 1, body);
-        lv_obj_set_width(name, lv_pct(100));
-        lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
-    }
+    if (!app_manager_init(home, definitions, count)) return;
+    create_launcher(home, definitions, count, localized, title, small);
     lv_obj_add_flag(lyrics_screen, LV_OBJ_FLAG_CLICKABLE);
     app_manager_home();
 }
