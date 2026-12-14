@@ -1,3 +1,4 @@
+#include "bulk_wire.h"
 #include "link.h"
 #include <zlib.h>
 #include <QNetworkProxy>
@@ -82,16 +83,59 @@ Json Link::read() {
     wait(false);
     return unframe(inbox.dequeue());
 }
-Json Link::request(QString type, Json obj) {
+// Up to four messages may be in flight. Consume every matching ACK before
+// sending the next window or committing the file/cover.
+void Link::sendBlocks(const QByteArray &data, int start, int total) {
+    int sent = 0;
+    while (sent < data.size()) {
+        const int first = seq + 1, begin = sent;
+        for (int j = 0; j < bulk_wire::window && sent < data.size(); ++j) {
+            int bytes = qMin(bulk_wire::chunk, data.size() - sent);
+            QByteArray packet(int(bulk_wire::header) + bytes, Qt::Uninitialized);
+            memcpy(packet.data() + bulk_wire::header, data.constData() + sent, bytes);
+            bulk_wire::seal(reinterpret_cast<uint8_t *>(packet.data()), packet.size(), ++seq, start + sent, total);
+            send(packet);
+            sent += bytes;
+        }
+        for (int i = first; i <= seq; ++i) {
+            auto ack = read();
+            if (ack["seq"] != i || ack["service"] != "LyricsP4")
+                throw QString("二进制传输响应不匹配");
+            if (!ack["ok"].toBool())
+                throw ack["error"].toString("设备拒绝数据块");
+            const int end = qMin(sent, begin + (i - first + 1) * bulk_wire::chunk);
+            if (ws.requestUrl().path() == "/music" && ack["offset"] != start + end)
+                throw QString("文件偏移不匹配");
+        }
+    }
+}
+Json Link::request(QString type, Json obj, QByteArray *download) {
     obj["type"] = type;
     obj["v"] = 1;
     obj["seq"] = ++seq;
     send(frame(obj));
-    auto reply = read();
+    wait(false);
+    auto packet = inbox.dequeue();
+    if (download && packet.startsWith("BLK1")) {
+        bulk_wire::Block b{};
+        if (!bulk_wire::parse(reinterpret_cast<const uint8_t *>(packet.constData()), packet.size(), b) ||
+            b.seq != quint32(seq) || b.offset != obj["offset"].toDouble() || b.total > 512 * 1024 * 1024)
+            throw QString("下载数据块校验失败");
+        *download = packet.mid(int(bulk_wire::header));
+        return {{"size", double(b.total)}};
+    }
+    auto reply = unframe(packet);
     if (reply["seq"] != seq || (ws.requestUrl().path() != "/pet" && reply["service"] != "LyricsP4"))
         throw QString("设备响应不匹配");
     if (!reply["ok"].toBool())
         throw reply["error"].toString("开发板拒绝消息");
+    if (download) {
+        auto decoded = QByteArray::fromBase64Encoding(reply["data"].toString().toLatin1(),
+                                                       QByteArray::AbortOnBase64DecodingErrors);
+        if (!decoded || !reply["data"].isString())
+            throw QString("文件读取不完整");
+        *download = decoded.decoded;
+    }
     return reply;
 }
 void petOutput(QString address, QString action, Json data, QByteArray pcm, Stop stop) {
@@ -246,8 +290,9 @@ Json manage(QString address, Json req, Stop stop, Notify notify) {
         bool aborting = false;
         Link link(address, "/music", [&] { return !aborting && stop(); });
         auto cap = link.request("hello").value("music_capability").toString();
+        bool binary = false;
         if (cap == "sd_files_v2")
-            link.request("file_auth", {{"pin", req["pin"]}});
+            binary = link.request("file_auth", {{"pin", req["pin"]}})["bulk"] == "BLK1";
         else if (cap != "sd_music_v1" || !music)
             throw QString("设备不支持文件管理");
         try {
@@ -274,14 +319,17 @@ Json manage(QString address, Json req, Stop stop, Notify notify) {
                                              {"sha256", QString(hash.result().toHex())}});
                 int pos = 0;
                 while (!f.atEnd()) {
-                    auto b = f.read(24576);
+                    auto b = f.read(binary ? bulk_wire::chunk * bulk_wire::window : 24576);
                     if (b.isEmpty())
                         throw f.errorString();
-                    auto ack =
-                        link.request("music_chunk", {{"offset", pos}, {"data", QString(b.toBase64())}});
+                    if (binary) {
+                        link.sendBlocks(b, pos, int(size));
+                    } else {
+                        auto ack = link.request("music_chunk", {{"offset", pos}, {"data", QString(b.toBase64())}});
+                        if (ack["offset"] != pos + b.size())
+                            throw QString("文件偏移不匹配");
+                    }
                     pos += b.size();
-                    if (ack["offset"] != pos)
-                        throw QString("文件偏移不匹配");
                     progress(name, done + pos, total);
                 }
                 if (size != pos)
@@ -300,7 +348,7 @@ Json manage(QString address, Json req, Stop stop, Notify notify) {
         return {{"event", "uploaded"}, {"message", QString("已导入 %1 个文件").arg(paths.size())}};
     }
     Link link(address, "/music", stop);
-    link.request("file_auth", {{"pin", req["pin"]}});
+    const bool binary = link.request("file_auth", {{"pin", req["pin"]}})["bulk"] == "BLK1";
     auto action = req["action"].toString();
     Json base{{"folder", folder}, {"name", req["name"]}};
     if (action == "read") {
@@ -310,14 +358,15 @@ Json manage(QString address, Json req, Stop stop, Notify notify) {
         qint64 total = -1;
         do {
             base["offset"] = out.pos();
-            auto result = link.request("file_read", base);
-            auto chunk = QByteArray::fromBase64Encoding(result["data"].toString().toLatin1(),
-                                                        QByteArray::AbortOnBase64DecodingErrors);
+            if (binary)
+                base["binary"] = true;
+            QByteArray chunk;
+            auto result = link.request("file_read", base, &chunk);
             auto size = result["size"].toVariant().toLongLong();
             if (total < 0)
                 total = size;
-            if (!chunk || size < 0 || size != total || (!chunk.decoded.size() && out.pos() != total) ||
-                out.write(chunk.decoded) != chunk.decoded.size() || out.pos() > total)
+            if (!result["size"].isDouble() || size < 0 || size != total || (chunk.isEmpty() && out.pos() != total) ||
+                out.write(chunk) != chunk.size() || out.pos() > total)
                 throw QString("文件读取不完整");
             progress("下载中", out.pos(), total);
         } while (out.pos() < total);

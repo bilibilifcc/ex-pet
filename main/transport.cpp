@@ -1,3 +1,4 @@
+#include "bulk_wire.h"
 #include "transport.h"
 #include "pet_service.h"
 #include "wire_protocol.h"
@@ -74,11 +75,12 @@ static bool valid_state(const cJSON *state, bool timeline) {
     }
     return true;
 }
-static void reply(double sequence, bool ok, const char *error = "") {
+static void reply(double sequence, bool ok, const char *error = "", bool offer_bulk = false) {
     auto *root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, "v", 1);
     cJSON_AddNumberToObject(root, "seq", sequence);
     cJSON_AddBoolToObject(root, "ok", ok);
+    if (offer_bulk) cJSON_AddStringToObject(root, "bulk", "BLK1");
     cJSON_AddStringToObject(root, "service", "LyricsP4");
     cJSON_AddBoolToObject(root, "fonts_ready", ready);
     cJSON_AddStringToObject(root, "transport", "websocket");
@@ -123,7 +125,7 @@ static void receive(const std::string &json) {
     else if (!strncmp(type->valuestring, "art_", 4)) {
         const char *error = ready ? artwork_receive(type->valuestring, root, active_id) : "fonts_missing";
         if (!error) last_sync = esp_timer_get_time();
-        reply(sequence, !error, error ? error : "");
+        reply(sequence, !error, error ? error : "", !strcmp(type->valuestring, "art_begin"));
     }
     else if (!strcmp(type->valuestring, "timeline") || !strcmp(type->valuestring, "sync")) {
         bool timeline = !strcmp(type->valuestring, "timeline");
@@ -211,7 +213,15 @@ static esp_err_t websocket(httpd_req_t *req) {
         if (now - session->last_byte > 2000000) session->decoder.reset();
         session->last_byte = now;
         current_request = req;
-        session->decoder.feed(payload, packet.len, receive);
+        if (bulk_wire::matches(payload, packet.len)) {
+            bulk_wire::Block b{};
+            if (!bulk_wire::parse(payload, packet.len, b)) ret = ESP_ERR_INVALID_CRC;
+            else {
+                const char *error = ready ? artwork_block(active_id, b.offset, b.total, b.data, b.size) : "fonts_missing";
+                if (!error) last_sync = now;
+                reply(b.seq, !error, error ? error : "");
+            }
+        } else session->decoder.feed(payload, packet.len, receive);
         current_request = nullptr;
     }
     heap_caps_free(payload);

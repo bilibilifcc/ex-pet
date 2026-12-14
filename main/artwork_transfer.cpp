@@ -77,3 +77,12 @@ const char *artwork_receive(const char *type, const cJSON *root, const std::stri
     lvgl_port_unlock();
     return nullptr;
 }
+
+const char *artwork_block(const std::string &track, size_t offset, size_t total, const uint8_t *data, size_t length) {
+    if (!staging || staging->track != track) return "art_need_begin";
+    if (total != total_bytes || offset != staging->received || !length || length > total_bytes - offset)
+        return "invalid_art_chunk";
+    memcpy(staging->pixels + offset, data, length);
+    staging->received += length;
+    return nullptr;
+}

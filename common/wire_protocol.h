@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -7,12 +8,19 @@
 
 namespace lyrics_wire {
 constexpr size_t max_payload = 256 * 1024;
+// IEEE CRC-32, shared by LYR1, audio and bulk transfers.
 inline uint32_t crc32(const uint8_t *data, size_t size) {
+    static constexpr auto table = [] {
+        std::array<uint32_t, 256> entries{};
+        for (uint32_t i = 0; i < entries.size(); ++i) {
+            uint32_t x = i;
+            for (int bit = 0; bit < 8; ++bit) x = (x >> 1) ^ (0xedb88320u & (0u - (x & 1u)));
+            entries[i] = x;
+        }
+        return entries;
+    }();
     uint32_t crc = 0xffffffffu;
-    for (size_t i = 0; i < size; ++i) {
-        crc ^= data[i];
-        for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
-    }
+    for (size_t i = 0; i < size; ++i) crc = (crc >> 8) ^ table[(crc ^ data[i]) & 255];
     return ~crc;
 }
 inline uint32_t read32(const uint8_t *data) {

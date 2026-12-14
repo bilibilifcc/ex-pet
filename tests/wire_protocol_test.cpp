@@ -1,3 +1,4 @@
+#include "bulk_wire.h"
 #include "wire_protocol.h"
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +12,20 @@ int main() {
     const std::string json = "{\"text\":\"逐字歌词\"}";
     auto frame = encode(json);
     check(read32(frame.data() + 4) == json.size(), "UTF-8 字节长度");
+    bulk_wire::Block part{};
+    std::vector<uint8_t> block(bulk_wire::header + bulk_wire::chunk, 0xa5);
+    bulk_wire::seal(block.data(), block.size(), 7, 12, 12 + bulk_wire::chunk);
+    check(bulk_wire::parse(block.data(), block.size(), part) && part.offset == 12 && part.seq == 7, "完整块");
+    block[12] ^= 1;
+    check(!bulk_wire::parse(block.data(), block.size(), part), "偏移损坏");
+    block[12] ^= 1;
+    block.back() ^= 1;
+    check(!bulk_wire::parse(block.data(), block.size(), part), "正文损坏");
+    bulk_wire::seal(block.data(), block.size(), 7, 12, bulk_wire::chunk);
+    check(!bulk_wire::parse(block.data(), block.size(), part), "超出文件大小");
+    check(!bulk_wire::parse(block.data(), 19, part), "短帧");
+    bulk_wire::seal(block.data(), bulk_wire::header, 1, 0, 0);
+    check(bulk_wire::parse(block.data(), bulk_wire::header, part), "空文件");
     Decoder decoder;
     int count = 0;
     auto accept = [&](const std::string &value) { check(value == json, "正文一致"); ++count; };

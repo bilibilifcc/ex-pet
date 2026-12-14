@@ -1,3 +1,6 @@
+#include "bulk_wire.h"
+#include <cstdio>
+#include <cstdlib>
 #include <QImage>
 // Real loopback sockets and synthetic files. No device or personal data required.
 #include "link.h"
@@ -9,8 +12,10 @@
 
 namespace {
 void check(bool ok, const char *what) {
-    if (!ok)
-        qFatal("loopback failure: %s", what);
+    if (!ok) {
+        fprintf(stderr, "loopback failure: %s\n", what);
+        std::exit(1);
+    }
 }
 quint32 crc(const QByteArray &b) { return crc32(0, (const Bytef *)b.constData(), b.size()); }
 } // namespace
@@ -25,6 +30,10 @@ int main(int argc, char **argv) {
     QString digest;
     int expected = 0, acks = 0, commits = 0;
     bool authorized = false, aborted = false;
+    const bool binary = app.arguments().contains("--binary");
+    QByteArray cover;
+    QString coverId;
+    int blocks = 0, downloads = 0, coverWire = 0;
     QObject::connect(&server, &QWebSocketServer::newConnection, &app, [&] {
         auto ws = server.nextPendingConnection();
         authorized = false;
@@ -45,6 +54,21 @@ int main(int argc, char **argv) {
                 }
                 return;
             }
+            if (b.startsWith("BLK1")) {
+                bulk_wire::Block part{};
+                const bool isFile = ws->requestUrl().path() == "/music";
+                check(binary && (!isFile || authorized) &&
+                          bulk_wire::parse(reinterpret_cast<const uint8_t *>(b.constData()), b.size(), part),
+                      "valid binary packet");
+                if (!isFile) coverWire += b.size();
+                auto &target = isFile ? uploaded : cover;
+                check(part.offset == quint32(target.size()), "binary offset");
+                target += b.mid(int(bulk_wire::header));
+                ++blocks;
+                ws->sendBinaryMessage(frame({{"service", "LyricsP4"}, {"ok", true},
+                                             {"seq", int(part.seq)}, {"offset", target.size()}}));
+                return;
+            }
             auto data = unframe(b);
             auto type = data["type"].toString();
             Json ack{{"seq", data["seq"]}, {"ok", true}};
@@ -59,10 +83,23 @@ int main(int argc, char **argv) {
                 }
                 if (type == "pet_stream_commit")
                     ++commits;
+            } else if (ws->requestUrl().path() == "/ws") {
+                ack["service"] = "LyricsP4";
+                if (type == "art_begin") {
+                    if (binary) ack["bulk"] = "BLK1";
+                    coverId = data["id"].toString();
+                } else if (type == "art_chunk") {
+                    check(!binary, "cover fallback only");
+                    coverWire += b.size();
+                    cover += QByteArray::fromBase64(data["data"].toString().toLatin1());
+                } else if (type == "art_commit") {
+                    ack["artwork_id"] = coverId;
+                }
             } else {
                 ack["service"] = "LyricsP4";
                 ack["music_capability"] = "sd_files_v2";
                 if (type == "file_auth") {
+                    if (binary) ack["bulk"] = "BLK1";
                     authorized = data["pin"] == 123456;
                     ack["ok"] = authorized;
                     ack["error"] = "access_denied";
@@ -84,6 +121,17 @@ int main(int argc, char **argv) {
                         ++commits;
                     }
                     if (type == "file_read") {
+                        ++downloads;
+                        if (binary) {
+                            check(data["binary"].toBool(), "request binary download");
+                            int offset = data["offset"].toInt();
+                            auto reply = uploaded.mid(offset, bulk_wire::chunk);
+                            reply.prepend(QByteArray(int(bulk_wire::header), char(0)));
+                            bulk_wire::seal(reinterpret_cast<uint8_t *>(reply.data()), reply.size(),
+                                            data["seq"].toInt(), offset, uploaded.size());
+                            ws->sendBinaryMessage(reply);
+                            return;
+                        }
                         ack["size"] = uploaded.size();
                         ack["data"] = QString(uploaded.mid(data["offset"].toInt(), 8192).toBase64());
                     }
@@ -99,7 +147,8 @@ int main(int argc, char **argv) {
     auto stop = []() { return false; };
     auto notify = [](Json) {};
     QTemporaryDir tmp;
-    QByteArray bytes(70000, 'M');
+    QByteArray bytes(173002, 'M');
+    for (int i = 0; i < bytes.size(); ++i) bytes[i] = char(i % 256);
     QString name = tmp.filePath("example.wav");
     QFile file(name);
     check(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "fixture");
@@ -107,6 +156,7 @@ int main(int argc, char **argv) {
     try {
         Json req{{"cmd", "upload"}, {"paths", Array{name}}, {"folder", "musics"}, {"pin", 123456}};
         check(manage(address, req, stop, notify)["event"] == "uploaded" && uploaded == bytes, "upload");
+        check(blocks == (binary ? 6 : 0), "upload windows");
         bool cancel = false;
         try {
             manage(
@@ -124,6 +174,7 @@ int main(int argc, char **argv) {
         check(output.open(QIODevice::ReadOnly) && output.readAll() == bytes &&
                   result["items"].toArray().size() == 1,
               "download");
+        check(downloads == (binary ? 6 : 22), "download blocks");
         req["pin"] = 0;
         bool denied = false;
         try {
@@ -134,7 +185,7 @@ int main(int argc, char **argv) {
         check(denied, "PIN");
         petOutput(address, "pet_text", {{"text", "两行\n台词"}, {"emotion", 0}}, {}, stop);
         petOutput(address, "audio", {}, bytes, stop);
-        check(acks == 3 && commits == 2 && streamed == bytes, "PAV2 cumulative ACK");
+        check(acks == 6 && commits == 2 && streamed == bytes, "PAV2 cumulative ACK");
         auto path = tmp.filePath("月社妃 - 星光 - 180 - 专辑_qm.qrc");
         QFile qrc(path);
         check(qrc.open(QIODevice::WriteOnly), "qrc file");
@@ -151,7 +202,13 @@ int main(int argc, char **argv) {
         Artwork art;
         art.load(buffer.data());
         check(art.data.size() == 216 * 216 * 2 + 320 * 113 * 2 && art.id.size() == 64, "art");
+        Link port(address, "/ws", stop);
+        art.publish(port, "sample");
+        check(cover == art.data && coverId == art.id, "cover transport");
+        check(!binary || coverWire == cover.size() + 6 * int(bulk_wire::header), "binary overhead");
+        fprintf(stdout, "Cover transfer: %d bytes, download: %d requests\n", coverWire, downloads);
     } catch (QString error) {
-        qFatal("unexpected failure: %s", qPrintable(error));
+        fprintf(stderr, "unexpected failure: %s\n", qPrintable(error));
+        return 1;
     }
 }

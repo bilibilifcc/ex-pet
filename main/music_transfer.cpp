@@ -1,3 +1,4 @@
+#include "bulk_wire.h"
 #include "file_access.h"
 #include <dirent.h>
 #include <cerrno>
@@ -58,7 +59,7 @@ bool number(const cJSON *obj, const char *key, size_t &value, size_t maximum) {
     if (!cJSON_IsNumber(v) || !std::isfinite(v->valuedouble) || v->valuedouble < 0 || v->valuedouble > maximum || floor(v->valuedouble) != v->valuedouble) return false;
     value = v->valuedouble; return true;
 }
-// FATFS_FS_LOCK protects open files, including paused tracks, from rename/unlink.
+// FATFS_FS_LOCK protects open files from rename/unlink.
 static_assert(CONFIG_FATFS_FS_LOCK >= 5, "Open SD files require FatFs locking");
 bool folder_ok(const std::string &folder) {
     return folder == "musics" || folder == "fonts" || folder == "pet" || folder == "clocks/nixie";
@@ -73,7 +74,7 @@ struct CardLease {
     bool held = storage_acquire();
     ~CardLease() { if (held) storage_release(); }
 };
-const char *manage(const cJSON *root, cJSON *out, const std::string &folder) {
+const char *manage(const cJSON *root, cJSON *out, const std::string &folder, std::vector<uint8_t> &block) {
     CardLease lease;
     if (!lease.held) return "sd_unavailable";
     std::string dir = "/sdcard/" + folder, type = string(root, "type");
@@ -106,6 +107,16 @@ const char *manage(const cJSON *root, cJSON *out, const std::string &folder) {
             !number(root, "offset", offset, st.st_size)) return "invalid_offset";
         FILE *f = fopen(path.c_str(), "rb");
         if (!f) return "file_busy";
+        if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "binary"))) {
+            const size_t n = std::min<size_t>(bulk_wire::chunk, st.st_size - offset);
+            block.resize(bulk_wire::header + n);
+            const bool ok = !fseek(f, offset, SEEK_SET) && fread(block.data() + bulk_wire::header, 1, n, f) == n;
+            fclose(f);
+            if (!ok) return "sd_read_failed";
+            bulk_wire::seal(block.data(), block.size(), cJSON_GetObjectItemCaseSensitive(root, "seq")->valueint,
+                            offset, st.st_size);
+            return nullptr;
+        }
         size_t n = std::min<size_t>(12288, st.st_size - offset);
         std::vector<unsigned char> raw(n + 1), b64((n+2)/3*4+1);
         bool ok = !fseek(f, offset, SEEK_SET) && fread(raw.data(), 1, n, f) == n;
@@ -127,7 +138,17 @@ const char *manage(const cJSON *root, cJSON *out, const std::string &folder) {
     } else return "unknown_type";
     return nullptr;
 }
-const char *receive(Session &s, const cJSON *root, cJSON *out) {
+const char *append_chunk(Session &s, const uint8_t *data, size_t length) {
+    if (!s.file || !length || length > s.size - s.written) return "invalid_chunk";
+    s.touched = esp_timer_get_time();
+    if (fwrite(data, 1, length, s.file) != length || mbedtls_sha256_update(&s.sha, data, length)) {
+        s.abort();
+        return "sd_write_failed";
+    }
+    s.written += length;
+    return nullptr;
+}
+const char *receive(Session &s, const cJSON *root, cJSON *out, std::vector<uint8_t> &block) {
     const char *type = string(root, "type");
     if (!strcmp(type, "hello")) return nullptr;
     if (!strcmp(type, "music_abort")) { s.abort(); return nullptr; }
@@ -140,7 +161,7 @@ const char *receive(Session &s, const cJSON *root, cJSON *out) {
     if (!s.access || s.access != file_access::code()) { s.abort(); return "access_denied"; }
     const std::string folder = string(root, "folder");
     if (strncmp(type, "file_", 5) == 0)
-        return folder_ok(folder) ? manage(root, out, folder) : "invalid_folder";
+        return folder_ok(folder) ? manage(root, out, folder, block) : "invalid_folder";
     if (!strcmp(type, "music_begin")) {
         if (s.file) return "upload_active";
         std::string name = string(root, "name"), hash = string(root, "sha256"); size_t size;
@@ -154,7 +175,7 @@ const char *receive(Session &s, const cJSON *root, cJSON *out) {
         s.destination = dir + "/" + name;
         struct stat info;
         if (stat(s.destination.c_str(), &info) == 0) { s.abort(); return "file_exists"; }
-        // 同名上传互斥，目标在 SHA 校验前永远不会进入歌曲列表。
+        // 同名上传互斥，目标在 SHA 校验前不会出现在文件列表。
         for (auto *other : sessions) if (other != &s && other->lease && !strcasecmp(other->destination.c_str(), s.destination.c_str())) { s.abort(); return "file_busy"; }
         s.temporary = dir + "/.upload-" + std::to_string(s.fd) + ".part";
         s.file = fopen(s.temporary.c_str(), "wb");
@@ -170,8 +191,7 @@ const char *receive(Session &s, const cJSON *root, cJSON *out) {
         if (!number(root, "offset", offset, s.size) || offset != s.written || !length || length > 32768) return "invalid_chunk";
         std::vector<uint8_t> decoded(length * 3 / 4 + 3); size_t bytes = 0;
         if (mbedtls_base64_decode(decoded.data(), decoded.size(), &bytes, reinterpret_cast<const uint8_t *>(data), length) || !bytes || bytes > s.size - s.written) return "invalid_base64_or_size";
-        if (fwrite(decoded.data(), 1, bytes, s.file) != bytes || mbedtls_sha256_update(&s.sha, decoded.data(), bytes)) { s.abort(); return "sd_write_failed"; }
-        s.written += bytes; return nullptr;
+        return append_chunk(s, decoded.data(), bytes);
     }
     if (!strcmp(type, "music_commit")) {
         if (s.written != s.size) return "incomplete_file";
@@ -209,13 +229,7 @@ esp_err_t handler(httpd_req_t *req) {
     std::vector<uint8_t> payload(packet.len); packet.payload = payload.data();
     ret = httpd_ws_recv_frame(req, &packet, packet.len);
     if (ret != ESP_OK) return ret;
-    // 独立 /music 连接不抢占实时歌词 /ws 客户端，仍沿用 LYR1 CRC 与序号 ACK。
-    s->decoder.feed(payload.data(), payload.size(), [&](const std::string &json) {
-        auto *root = cJSON_ParseWithLengthOpts(json.c_str(), json.size() + 1, nullptr, true);
-        size_t seq, version;
-        if (!root || !number(root, "v", version, 1) || version != 1 || !number(root, "seq", seq, 2147483647)) { cJSON_Delete(root); return; }
-        auto *reply = cJSON_CreateObject();
-        const char *error = receive(*s, root, reply);
+    auto respond = [&](size_t seq, const char *error, cJSON *reply) {
         cJSON_AddNumberToObject(reply, "v", 1); cJSON_AddNumberToObject(reply, "seq", seq);
         cJSON_AddStringToObject(reply, "service", "LyricsP4"); cJSON_AddBoolToObject(reply, "ok", !error);
         cJSON_AddStringToObject(reply, "error", error ? error : ""); cJSON_AddStringToObject(reply, "music_capability", "sd_files_v2");
@@ -224,12 +238,49 @@ esp_err_t handler(httpd_req_t *req) {
         if (encoded) {
             auto frame = lyrics_wire::encode(encoded); httpd_ws_frame_t response = {};
             response.type = HTTPD_WS_TYPE_BINARY; response.payload = frame.data(); response.len = frame.size();
-            if (httpd_ws_send_frame(req, &response) != ESP_OK) s->abort();
+            ret = httpd_ws_send_frame(req, &response);
             cJSON_free(encoded);
+        } else ret = ESP_ERR_NO_MEM;
+        if (ret != ESP_OK) s->abort();
+        cJSON_Delete(reply);
+    };
+    if (bulk_wire::matches(payload.data(), payload.size())) {
+        bulk_wire::Block b{};
+        if (!bulk_wire::parse(payload.data(), payload.size(), b)) {
+            s->abort();
+            return ESP_ERR_INVALID_CRC;
         }
-        cJSON_Delete(reply); cJSON_Delete(root);
+        const char *error = nullptr;
+        if (!s->access || s->access != file_access::code()) error = "access_denied";
+        else if (!s->file || b.total != s->size || b.offset != s->written) error = "invalid_chunk";
+        else error = append_chunk(*s, b.data, b.size);
+        if (error) s->abort();
+        respond(b.seq, error, cJSON_CreateObject());
+        return ret;
+    }
+    s->decoder.feed(payload.data(), payload.size(), [&](const std::string &json) {
+        auto *root = cJSON_ParseWithLengthOpts(json.c_str(), json.size() + 1, nullptr, true);
+        size_t seq, version;
+        if (!root || !number(root, "v", version, 1) || version != 1 || !number(root, "seq", seq, 2147483647)) {
+            cJSON_Delete(root); return;
+        }
+        auto *reply = cJSON_CreateObject();
+        std::vector<uint8_t> block;
+        const char *error = receive(*s, root, reply, block);
+        if (!error && !block.empty()) {
+            httpd_ws_frame_t response = {};
+            response.type = HTTPD_WS_TYPE_BINARY;
+            response.payload = block.data();
+            response.len = block.size();
+            if (httpd_ws_send_frame(req, &response) != ESP_OK) ret = ESP_FAIL;
+            cJSON_Delete(reply);
+        } else {
+            if (!strcmp(string(root, "type"), "file_auth")) cJSON_AddStringToObject(reply, "bulk", "BLK1");
+            respond(seq, error, reply);
+        }
+        cJSON_Delete(root);
     });
-    return ESP_OK;
+    return ret;
 }
 }
 void music_transfer_expire() {

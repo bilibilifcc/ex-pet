@@ -98,15 +98,19 @@ void Artwork::publish(Link &port, QString track) {
         port.request("art_clear", {{"track_id", track}});
         return;
     }
-    port.request("art_begin", {{"track_id", track},
+    auto begin = port.request("art_begin", {{"track_id", track},
                                {"id", id},
                                {"bytes", data.size()},
                                {"crc", double(crc32(0, (const Bytef *)data.constData(), data.size()))},
                                {"accent", accent},
                                {"dominant", dominant}});
-    for (int i = 0; i < data.size(); i += 12288)
-        port.request("art_chunk",
-                     {{"track_id", track}, {"offset", i}, {"data", QString(data.mid(i, 12288).toBase64())}});
+    if (begin["bulk"] == "BLK1") {
+        port.sendBlocks(data, 0, data.size());
+    } else {
+        for (int i = 0; i < data.size(); i += 12288)
+            port.request("art_chunk",
+                         {{"track_id", track}, {"offset", i}, {"data", QString(data.mid(i, 12288).toBase64())}});
+    }
     if (port.request("art_commit", {{"track_id", track}})["artwork_id"] != id)
         throw QString("封面未确认");
 }
