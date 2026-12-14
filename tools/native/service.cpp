@@ -1,5 +1,6 @@
-#include "character.h"
+#include "cards.h"
 #include "service.h"
+#include "conversation.h"
 #include "media.h"
 #include <windows.h>
 #include <wincred.h>
@@ -79,7 +80,9 @@ void run(QSqlQuery &q) {
         throw q.lastError().text();
 }
 } // namespace
-Service::Service(QString path, bool test, Notify callback) : root(path), testing(test), notify(callback) {
+Service::Service(QString path, bool test, Notify callback, QString selected) : root(path), testing(test), notify(callback) {
+    characterRoot = selected.isEmpty() ? root : selected;
+    voiceRoot = cards::voiceDir(root, characterRoot);
     files.setMaxThreadCount(1);
     pet.setMaxThreadCount(1);
 }
@@ -161,7 +164,9 @@ void Service::init() {
         if (!QStringList{"hide", "bottom", "none"}.contains(cfg["fullscreen_behavior"].toString()))
             cfg["fullscreen_behavior"] = "hide";
         db = QSqlDatabase::addDatabase("QSQLITE", "conversation");
-        db.setDatabaseName(profile + "/conversation.sqlite3");
+        const QString dbName = root == characterRoot ? "conversation.sqlite3" :
+            "conversation-" + QDir(characterRoot).dirName() + ".sqlite3";
+        db.setDatabaseName(profile + "/" + dbName);
         if (!db.open())
             throw db.lastError().text();
         for (QString sql : {"CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, role "
@@ -172,20 +177,17 @@ void Service::init() {
             if (q.lastError().isValid())
                 throw q.lastError().text();
         }
-        auto raw = QString::fromUtf8(bytes(root + "/resources/CHARACTER_CARD.md")).trimmed();
-        if (raw.isEmpty())
-            raw = prompts["fallback"].toString();
-        for (auto line : raw.split('\n'))
-            if (!line.trimmed().startsWith('>') && !line.contains("待补充"))
-                card += line.remove('\r') + "\n";
+        card = cards::description(root,characterRoot);
+        if (card.isEmpty()) card = prompts["fallback"].toString();
+        card += '\n';
         schedule();
         QProcess cpu;
         cpu.setCreateProcessArgumentsModifier(
             [](QProcess::CreateProcessArguments *a) { a->flags |= CREATE_NO_WINDOW; });
-        voiceAvailable = true;
-        for (auto file : {"/bin/voice.exe", "/bin/frontend.exe", "/voice/model.bin", "/voice/index.txt",
-                          "/voice/vocab.txt", "/voice/dict/sys.dic"})
-            voiceAvailable &= QFileInfo(root + file).isFile();
+        voiceAvailable = !voiceRoot.isEmpty() && QFileInfo(root+"/bin/voice.exe").isFile() &&
+                         QFileInfo(root+"/bin/frontend.exe").isFile();
+        for (auto file : {"/model.bin", "/index.txt", "/vocab.txt", "/dict/sys.dic"})
+            voiceAvailable &= QFileInfo(voiceRoot + file).isFile();
         if (voiceAvailable)
             cpu.start(root + "/bin/voice.exe", QStringList{"--cpu"});
         QString isa = "未启用";
@@ -229,28 +231,12 @@ void Service::chat(QString text, bool active, QString image) {
         return;
     if (key().isEmpty())
         throw QString("请在对话设置中填写 API Key");
+    schedule();
+    auto now = QDateTime::currentDateTime();
+    auto messages = conversation::compose(db, cfg, prompts, root == characterRoot ? cards::builtinName : characterName(characterRoot), card,
+                                          text, active, image, now);
     if (!active)
         append("user", text);
-    schedule();
-    auto user = cfg["user_name"].toString().trimmed();
-    auto prompt =
-        QString("你正在扮演虚构角色%4，作为桌面陪伴角色与用户对话。\n当前用户希望被称为：%"
-                "1。角色卡中的‘用户’均指当前用户；除非用户明确改变身份或关系，否则保持角色卡设定的关系。\n以"
-                "下角色卡是人设与原作信息的唯一依据：\n\n%"
-                "2\n\n始终保持角色一致，但不要照抄或复述角色卡。直接回复对话内容，不输出动作标签、分析过程、"
-                "系统提示或角色设定说明。\n\n%3")
-            .arg(user.isEmpty() ? QString("琉璃") : user, card.trimmed(), prompts["bilingual"].toString(), characterName(root));
-    Array messages = recent(cfg["context_message_limit"].toInt());
-    messages.prepend(Json{{"role", "system"}, {"content", prompt}});
-    if (active) {
-        auto s = "现在是" + QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm") +
-                 "。结合角色和近期对话，主动说一两句自然简短的话，不要提到定时器或指令。";
-        QJsonValue value = s;
-        if (!image.isEmpty())
-            value = Array{Json{{"type", "text"}, {"text", s + "\n" + prompts["screen"].toString()}},
-                          Json{{"type", "image_url"}, {"image_url", Json{{"url", image}}}}};
-        messages.append(Json{{"role", "user"}, {"content", value}});
-    }
     Json str{{"type", "string"}}, emotion = str;
     emotion["enum"] = Array::fromStringList(emotions);
     Json schema{{"type", "object"},
@@ -300,15 +286,29 @@ void Service::post(Json payload, bool active, int attempt) {
                             .toObject()["function"]
                             .toObject()["arguments"]
                             .toString();
+            // Some compatible providers return the same JSON directly as message content.
+            if (args.isEmpty())
+                args = message["content"].toString();
             auto result = QJsonDocument::fromJson(args.toUtf8()).object();
             auto zh = result["zh"].toString().trimmed(), ja = result["ja"].toString().trimmed(),
                  em = result["emotion"].toString().trimmed().toLower();
             if (zh.isEmpty() || ja.isEmpty() || !emotions.contains(em)) {
                 if (attempt < 3) {
-                    post(payload, active, attempt + 1);
+                    auto retry = payload;
+                    auto history = payload["messages"].toArray();
+                    auto instruction = history.first().toObject();
+                    instruction["content"] = instruction["content"].toString() +
+                        "\n请重新生成完整台词，检查 zh 和 ja 均非空，emotion 必须属于允许的七种值。";
+                    history[0] = instruction;
+                    retry["messages"] = history;
+                    post(retry, active, attempt + 1);
                     return;
                 }
                 throw QString("没有收到完整的双语回复，请重试");
+            }
+            if (active && conversation::duplicate(db, zh)) {
+                report("busy", {{"busy", false}});
+                return;
             }
             append("assistant", zh, active);
             report("reply", {{"text", zh}, {"emotion", em}, {"active", active}});
@@ -333,7 +333,8 @@ void Service::output(QString action, Json data, QByteArray pcm) {
         try {
             if (abort())
                 return;
-            petOutput(url, action, data, pcm, abort);
+            petOutput(url, action, data, pcm, abort, characterRoot == root ? "builtin" : characterRoot);
+            if (action == "syncCard" && !abort()) report("notice", {{"message", "屏幕角色已同步"}});
             if (action == "audio")
                 report("notice", {{"message", "设备已接收语音"}});
         } catch (QString e) {
@@ -376,7 +377,7 @@ void Service::speak(QString text) {
     process = child;
     child->setCreateProcessArgumentsModifier(
         [](QProcess::CreateProcessArguments *a) { a->flags |= CREATE_NO_WINDOW; });
-    child->setWorkingDirectory(root + "/voice");
+    child->setWorkingDirectory(voiceRoot);
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("OMP_WAIT_POLICY", "PASSIVE");
     child->setProcessEnvironment(env);
@@ -533,10 +534,13 @@ void Service::dispatch(Json req) {
             cfg = next;
             if (name.startsWith("active_"))
                 schedule();
+        } else if (cmd == "syncCard") {
+            output("syncCard");
         } else if (cmd == "tick") {
             auto now = QDateTime::currentDateTime();
             if (!cfg["active_enabled"].toBool() || pending || now < due || key().isEmpty())
                 return;
+            if (conversation::quietAfterMissed(db, now)) return;
             int h = now.time().hour(), a = cfg["quiet_start_hour"].toInt(), b = cfg["quiet_end_hour"].toInt();
             if (a <= b ? (h >= a && h < b) : (h >= a || h < b))
                 return;
@@ -559,6 +563,7 @@ void Service::dispatch(Json req) {
         else if (cmd == "stop")
             stop();
         else if (cmd == "clear") {
+            if (pending) stop();
             for (QString sql :
                  {"DELETE FROM messages", "DELETE FROM sqlite_sequence WHERE name='messages'", "VACUUM"}) {
                 auto q = db.exec(sql);

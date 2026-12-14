@@ -41,7 +41,7 @@ int main(int argc, char **argv) {
             ++requests;
             if (requests == 3 && (messages.size() != 4 || !messages.last().toObject()["content"].isString()))
                 qFatal("history or screenshot preference");
-            Json args{{"zh", "测试回复"}, {"ja", "テスト"}, {"emotion", "happy"}};
+            Json args{{"zh", requests == 3 ? "主动搭话" : "测试回复"}, {"ja", "テスト"}, {"emotion", "happy"}};
             Json call{{"function", Json{{"arguments", QString(json(args))}}}};
             Json message{{"tool_calls", Array{call}}};
             QByteArray body =
@@ -53,7 +53,7 @@ int main(int argc, char **argv) {
         });
     });
     auto base = QString("http://127.0.0.1:%1").arg(mock.serverPort());
-    Service service(root.path(), true, [&](Json m) {
+    Service service(root.filePath("app"), true, [&](Json m) {
         auto event = m["event"].toString();
         if (event == "error")
             qFatal("%s", qPrintable(m["message"].toString()));
@@ -69,7 +69,7 @@ int main(int argc, char **argv) {
             service.dispatch({{"cmd", "chat"}, {"text", "测试"}});
         }
         if (event == "reply") {
-            if (m["text"] != "测试回复" || m["active"].toBool() != (replies > 0))
+            if (m["text"] != (replies > 0 ? "主动搭话" : "测试回复") || m["active"].toBool() != (replies > 0))
                 qFatal("reply");
             if (++replies == 1)
                 service.dispatch({{"cmd", "active"}, {"image", "must-not-be-sent"}});
@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
         }
         if (event == "cleared")
             app.exit(requests == 3 && replies == 2 ? 0 : 1);
-    });
+    }, root.path());
     service.init();
     QTimer::singleShot(7000, &app, [&] { app.exit(2); });
     return app.exec();

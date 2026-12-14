@@ -1,4 +1,5 @@
-#include "character.h"
+#include "cards.h"
+#include "card_editor.h"
 #include "device_palette.h"
 #include "service.h"
 #include <QtWidgets>
@@ -13,9 +14,12 @@
 using Json = QJsonObject;
 using Action = std::function<void()>;
 const QString version = "1.0.0";
-QString root, assets;
+QString root, assets, selectedRoot;
+constexpr int reloadCharacter = 47;
+bool resumeConnection = false;
 QString petName;
-bool testing;
+bool testing, switchTest;
+int switchStage = 0;
 QPushButton *button(QString title, Action action, QString style = {}) {
     auto b = new QPushButton(title);
     b->setCursor(Qt::PointingHandCursor);
@@ -378,7 +382,7 @@ class Assistant : public QWidget {
         header->addWidget(button("全部收起", [this] { collapse(); }));
         auto connection = new QHBoxLayout;
         box->addLayout(connection);
-        address->setText(qEnvironmentVariable("YUESHEFEI_DEVICE", prefs.value("websocket_url").toString()));
+        if (!testing) address->setText(qEnvironmentVariable("YUESHEFEI_DEVICE", prefs.value("websocket_url").toString()));
         address->setPlaceholderText("屏幕 IP 地址");
         connection->addWidget(address);
         connect(address, &QLineEdit::editingFinished, this, [this] {
@@ -539,6 +543,67 @@ class Assistant : public QWidget {
         });
         row(title, field);
     }
+    void cardDetails(const QString &id) {
+        try {
+            const auto d = cards::load(root, id);
+            const bool current = cards::path(root, id) == selectedRoot;
+            QDialog dialog(&settings);
+            dialog.setWindowTitle("角色详情");
+            dialog.resize(620, 440);
+            auto layout = new QVBoxLayout(&dialog);
+            auto heading = label(d.name + (id.isEmpty() ? " · 内置只读" : ""), "title");
+            layout->addWidget(heading);
+            auto content = new QHBoxLayout;
+            auto portrait = label();
+            portrait->setPixmap(QPixmap::fromImage(cards::fit(cards::readImage(d.images["neutral"]), {180,260})));
+            content->addWidget(portrait);
+            auto story = new QPlainTextEdit(d.description);
+            story->setReadOnly(true);
+            content->addWidget(story, 1);
+            layout->addLayout(content, 1);
+            const QString voice = d.mode=="custom" ? "独立模型" : d.mode=="shared" ? "共用语音" : "仅文字";
+            layout->addWidget(label(QString("%1  ·  主立绘及 %2 个附加表情").arg(voice).arg(d.images.size()-1), "muted"));
+            auto actions = new QHBoxLayout;
+            layout->addLayout(actions);
+            if (!id.isEmpty()) {
+                auto del = button("删除角色", [&] {
+                    QMessageBox confirm(QMessageBox::Warning, "删除角色",
+                        QString("永久删除「%1」及角色库中的图片和独立模型副本？原始素材和聊天记录将保留。").arg(d.name),
+                        QMessageBox::Yes | QMessageBox::Cancel, &dialog);
+                    confirm.setTextFormat(Qt::PlainText);
+                    confirm.setDefaultButton(QMessageBox::Cancel);
+                    confirm.button(QMessageBox::Yes)->setText("删除");
+                    if (confirm.exec() == QMessageBox::Yes) dialog.done(2);
+                });
+                del->setEnabled(!current);
+                actions->addWidget(del);
+                if (current) actions->addWidget(label("切换角色后可删除", "muted"));
+                actions->addStretch();
+                actions->addWidget(button("编辑角色", [&] { dialog.accept(); }, "primary"));
+            }
+            actions->addWidget(button("关闭", [&] { dialog.reject(); }));
+            const int result = dialog.exec();
+            if (id.isEmpty() || !result) return;
+            if (result == 2 && !current) {
+                cards::remove(id);
+                settingsPage();
+            } else if (result == QDialog::Accepted) {
+                if (current && backend->busy()) {
+                    QMessageBox::information(&settings, "编辑角色", "请先等待当前对话或文件传输完成。");
+                    return;
+                }
+                std::unique_ptr<QDialog> editor(createCardEditor(root,id,&settings));
+                if (editor->exec() != QDialog::Accepted) return;
+                if (current) {
+                    resumeConnection = linked;
+                    qApp->exit(reloadCharacter);
+                } else settingsPage();
+            }
+        } catch (QString error) {
+            QMessageBox::warning(&settings, "角色库", error);
+            settingsPage();
+        }
+    }
     void settingsPage() {
         newPage(categories->currentItem()->text());
         switch (categories->currentRow()) {
@@ -623,6 +688,7 @@ class Assistant : public QWidget {
             number("温度", "temperature", 0, 2, 0.05);
             number("回复上限", "max_tokens", 64, 8192);
             number("上下文消息数", "context_message_limit", 1, 100);
+            toggle("回忆相关旧对话", "recall_history");
             rows->addWidget(button("清空聊天记录", [this] {
                 if (QMessageBox::question(&settings, "聊天记录", "永久清空聊天记录？") == QMessageBox::Yes)
                     send("clear");
@@ -652,7 +718,63 @@ class Assistant : public QWidget {
             number("免打扰开始（时）", "quiet_start_hour", 0, 23);
             number("免打扰结束（时）", "quiet_end_hour", 0, 23);
             break;
-        case 5:
+        case 5: {
+            rows->addWidget(button("打开角色卡制作器", [this] {
+                if (!QProcess::startDetached(root + "/ex-pet-card-maker.exe", QStringList{}))
+                    QMessageBox::warning(&settings, "制作器", "未找到角色卡制作器，请检查程序目录。");
+            }));
+            auto tools = new QHBoxLayout;
+            auto search = new QLineEdit;
+            search->setPlaceholderText("搜索角色名称");
+            search->setClearButtonEnabled(true);
+            tools->addWidget(search,1);
+            tools->addWidget(button("刷新角色库", [this] { settingsPage(); }));
+            rows->addLayout(tools);
+            auto addCard = [this,search](QString id) {
+                auto path = cards::path(root, id);
+                if (path.isEmpty()) return;
+                const bool current = path == selectedRoot;
+                auto entry = button(current ? "使用中" : "切换", [this,id] {
+                    if (backend->busy()) {
+                        QMessageBox::information(&settings, "角色切换", "请先等待当前对话或文件传输完成。");
+                        return;
+                    }
+                    if (cards::path(root, id).isEmpty()) { settingsPage(); return; }
+                    prefs.setValue("character_id", id);
+                    prefs.sync();
+                    resumeConnection = linked;
+                    qApp->exit(reloadCharacter);
+                }, current ? "primary" : "");
+                const auto name = id.isEmpty() ? cards::builtinName + "（内置）" : characterName(path);
+                auto line = new QWidget;
+                auto buttons = new QHBoxLayout(line);
+                buttons->setContentsMargins(0,0,0,0);
+                auto avatar = new QLabel;
+                avatar->setPixmap(QIcon(cards::resources(root,path)+"/assets/icon.png").pixmap(36,36));
+                buttons->addWidget(avatar);
+                auto caption = label(name);
+                caption->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
+                caption->setMinimumWidth(0);
+                caption->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+                buttons->addWidget(caption,1);
+                buttons->addWidget(button("详情", [this,id] { cardDetails(id); }));
+                entry->setMinimumWidth(90);
+                buttons->addWidget(entry);
+                rows->addWidget(line);
+                connect(search,&QLineEdit::textChanged,line,[line,name](const QString &query) {
+                    line->setVisible(name.contains(query.trimmed(),Qt::CaseInsensitive));
+                });
+                if (current) entry->setStyleSheet("color:#090909;background:#f2f2f2;");
+                entry->setEnabled(!current);
+                entry->setToolTip(path);
+            };
+            addCard({});
+            if (!testing || switchTest)
+                for (const auto &id : QDir(cards::library()).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time))
+                    addCard(id);
+            break;
+        }
+        case 6:
             row("版本", label(version));
             row("界面", label("C++ · Qt " + QString(qVersion())));
             toggle("调试日志", "debug_enabled");
@@ -673,7 +795,7 @@ class Assistant : public QWidget {
             layout->setContentsMargins(16, 16, 16, 16);
             categories = new QListWidget;
             categories->setFixedWidth(155);
-            categories->addItems({"歌词与同步", "桌宠与外观", "对话", "语音", "主动搭话", "关于"});
+            categories->addItems({"歌词与同步", "桌宠与外观", "对话", "语音", "主动搭话", "角色", "关于"});
             layout->addWidget(categories);
             page = new QScrollArea;
             page->setWidgetResizable(true);
@@ -701,8 +823,9 @@ class Assistant : public QWidget {
             };
             add("快速开始",
                 R"(<h2>歌词同步</h2><ol><li>将电脑和屏幕连接到同一局域网。在屏幕的设置 → 文件管理中查看本机 IP。</li><li>在主窗口输入 IP，点击连接。打开 QQ 音乐并播放歌曲。</li><li>没有歌词时，在设置 → 歌词与同步中选择 QQ 音乐的 QRC 缓存目录。分目录存放请开启搜索子目录。</li></ol><h3>时间校准</h3><p>正偏移让歌词提前，负偏移让歌词延后。点击归零恢复。语言和步长在设置中选择，修改直接生效。</p><h3>窗口与托盘</h3><p>关闭或最小化主窗口会保留后台同步。全部收起隐藏桌宠和对话。单击托盘恢复助手，右键可完全退出。</p>)");
+            add("角色卡", "<h2>切换角色</h2><p>从设置 → 角色打开制作器。填写名称、设定和主立绘，或导入已有的 JSON 角色卡。</p><p>月社妃为内置只读角色。按名称搜索，点「详情」查看或编辑自定义卡。先切换到其他角色再删除。自定义语音需要兼容的 JP-Extra 模型和配套索引。</p><p>添加后刷新角色库并切换。每个角色保留独立聊天记录。连接屏幕后会自动发送角色名和立绘，模型和设定留在电脑。屏幕重启先载入内置角色，连接后重新同步。</p>");
             add("桌宠与语音",
-                QString("<h2>") + petName.toHtmlEscaped() + R"(</h2><p>在对话设置填入 API Key。点击桌宠展开对话，关闭锁定右下角后可拖动角色。右键打开菜单。</p><p>主动搭话不会打开窗口。允许屏幕截图后，主动搭话会把当前屏幕图像发给已配置的视觉模型。关闭该选项即停止发送。免打扰开始和结束相同时不限制时段。</p><p>本机 CPU 生成日语音频。填有设备地址时向歌词屏发送台词和语音，清空地址后使用电脑扬声器。设备音量由屏幕控制，单句最长 40 秒。</p>)");
+                QString("<h2>") + petName.toHtmlEscaped() + R"(</h2><p>在对话设置填入 API Key。点击桌宠展开对话，关闭锁定右下角后可拖动角色。右键打开菜单。</p><p>主动搭话不会打开窗口。连续两次搭话无人回应，会暂缓打扰。开启「回忆相关旧对话」后，手动聊天可额外发送本角色最多三条相关用户原话给对话服务。允许屏幕截图后，主动搭话会把当前屏幕图像发给已配置的视觉模型。关闭该选项即停止发送。免打扰开始和结束相同时不限制时段。</p><p>本机 CPU 生成日语音频。填有设备地址时向歌词屏发送台词和语音，清空地址后使用电脑扬声器。设备音量可在屏幕「设置 → 系统 → 扬声器音量」调节，单句最长 40 秒。</p>)");
             add("Wi-Fi 文件",
                 R"(<h2>管理内存卡</h2><p>打开屏幕设置 → 文件管理，开启 10 分钟远程管理。在电脑的 Wi-Fi 文件窗口输入六位连接码，刷新目录。仅在可信局域网操作，传输未加密。</p><p>支持上传、下载、改名和删除。不能覆盖同名文件。旧版音乐目录仍可管理，屏幕已移除本地播放器。</p><p>请先备份原资源，替换字体或立绘后重启屏幕。USB 仅保留调试和烧录。缺少启动字体时使用读卡器恢复。</p>)");
             add("版本记录",
@@ -871,7 +994,7 @@ class Assistant : public QWidget {
         auto composer = new QHBoxLayout;
         layout->addLayout(composer);
         composer->addWidget(input);
-        input->setPlaceholderText("和妃说点什么……");
+        input->setPlaceholderText("和" + petName + "说点什么……");
         submit = button(
             "发送",
             [this] {
@@ -918,7 +1041,7 @@ class Assistant : public QWidget {
         if (!testing)
             tray.show();
         connect(&active, &QTimer::timeout, this, [this] {
-            if (!testing)
+            if (!testing && input->text().trimmed().isEmpty() && submit->isEnabled())
                 send("tick");
         });
         connect(&foreground, &QTimer::timeout, this, [this] { refreshPet(); });
@@ -953,11 +1076,13 @@ class Assistant : public QWidget {
             }
             petWanted = prefs.value("auto_pet", true).toBool();
             refreshPet();
-            linked = prefs.value("auto_connect", false).toBool() && !address->text().isEmpty();
+            linked = (resumeConnection || prefs.value("auto_connect", false).toBool()) && !address->text().isEmpty();
             sync();
             active.start(30000);
             foreground.start(900);
-            if (testing)
+            if (switchTest)
+                QTimer::singleShot(200, this, [this] { testSwitch(); });
+            else if (testing)
                 selfTest();
         } else if (event == "invalidAddress") {
             linked = false;
@@ -978,6 +1103,7 @@ class Assistant : public QWidget {
                 settingsPage();
         } else if (event == "connection") {
             status->setText(msg);
+            if (linked && m["code"] == "connected" && !testing) send("syncCard");
         } else if (event == "log") {
             log->appendPlainText(QTime::currentTime().toString("hh:mm:ss ") + msg);
         } else if (event == "media") {
@@ -1094,6 +1220,77 @@ class Assistant : public QWidget {
             send("testVoice", {{"text", phrase}});
         });
     }
+    void testSwitch() {
+        showSettings();
+        categories->setCurrentRow(5);
+        QTimer::singleShot(250, this, [this] { verifyCardPage(); });
+    }
+    static QPushButton *testButton(QWidget *parent, const QString &name) {
+        if (parent)
+            for (auto *b : parent->findChildren<QPushButton *>())
+                if (b->isVisible() && b->text()==name) return b;
+        return nullptr;
+    }
+    void verifyCardPage() {
+        auto *panel = page->widget();
+        auto *search = panel->findChild<QLineEdit *>();
+        if (!search || picture.isNull()) qFatal("missing role page or portrait");
+        if (switchStage == 0) {
+            if (selectedRoot != root || petName != cards::builtinName) qFatal("builtin missing");
+            search->setText("月社妃");
+            if (testButton(panel,"切换")) qFatal("name filter");
+            QTimer::singleShot(60,this,[] {
+                auto dialog = QApplication::activeModalWidget();
+                if (!dialog || testButton(dialog,"编辑角色") || testButton(dialog,"删除角色") ||
+                    !dialog->findChild<QPlainTextEdit *>()->isReadOnly()) qFatal("builtin not locked");
+                dialog->grab().save(root + "/.cache/builtin.png");
+                dialog->close();
+            });
+            testButton(panel,"详情")->click();
+            search->clear();
+        } else if (switchStage == 1) {
+            if (petName != "测试角色" || voiceAvailable) qFatal("custom card activation failed");
+            settings.grab().save(root + "/.cache/native-cards.png");
+            search->setText("测试角色");
+            QTimer::singleShot(60,this,[this] {
+                auto dialog = QApplication::activeModalWidget();
+                if (!dialog || testButton(dialog,"删除角色")->isEnabled()) qFatal("active deletion");
+                QTimer::singleShot(60,this,[] {
+                    auto editor = QApplication::activeModalWidget();
+                    auto save = testButton(editor,"保存修改");
+                    if (!save) qFatal("edit dialog");
+                    editor->findChild<QLineEdit *>()->setText("改名后的角色");
+                    save->click();
+                });
+                testButton(dialog,"编辑角色")->click();
+            });
+            ++switchStage;
+            testButton(panel,"详情")->click();
+            return;
+        } else if (switchStage == 2) {
+            if (petName != "改名后的角色") qFatal("edited role not reloaded");
+        } else {
+            if (selectedRoot != root) qFatal("builtin not restored");
+            search->setText("改名后");
+            QTimer::singleShot(60,this,[this] {
+                QTimer::singleShot(60,this,[] {
+                    auto confirm = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                    if (!confirm) qFatal("deletion confirmation missing");
+                    confirm->button(QMessageBox::Yes)->click();
+                });
+                testButton(QApplication::activeModalWidget(),"删除角色")->click();
+            });
+            testButton(panel,"详情")->click();
+            if (!QDir(cards::library()).entryList(QDir::Dirs|QDir::NoDotAndDotDot).isEmpty())
+                qFatal("deletion failed");
+            shutdown();
+            return;
+        }
+        auto entry = testButton(panel,"切换");
+        if (!entry) qFatal("no role to switch to");
+        ++switchStage;
+        entry->click();
+    }
     void selfTest() {
         if (chat.windowTitle() != petName || !windowTitle().startsWith(petName))
             qFatal("character name mismatch");
@@ -1159,13 +1356,13 @@ class Assistant : public QWidget {
   public:
     Assistant() : prefs(testing ? "LyricsScreenTests" : "LyricsScreen", "SyncAssistant") {
         if (testing) {
-            prefs.clear();
+            if (!switchTest) prefs.clear();
             QFile::remove(root + "/.cache/native-result.txt");
         }
         mainUi();
         petUi();
         theme();
-        backend = std::make_unique<Service>(root, testing, [this](Json event) { receive(event); });
+        backend = std::make_unique<Service>(root, testing, [this](Json event) { receive(event); }, selectedRoot);
         backend->init();
         if (testing)
             QTimer::singleShot(190000, this, [this] { qFatal("self-test timeout"); });
@@ -1179,7 +1376,7 @@ class Assistant : public QWidget {
         tray.hide();
         silence();
         backend.reset();
-        qApp->quit();
+        if (QThread::currentThread()->loopLevel()) qApp->quit();
     }
     void restore() { showMain(); }
     void closeEvent(QCloseEvent *event) override {
@@ -1207,10 +1404,20 @@ int main(int argc, char **argv) {
     app.setQuitOnLastWindowClosed(false);
     app.setApplicationVersion(version);
     root = QDir::cleanPath(app.applicationDirPath() + "/..");
-    petName = characterName(root);
-    assets = root + "/resources/assets";
-    app.setWindowIcon(QIcon(assets + "/icon.png"));
-    testing = app.arguments().contains("--self-test");
+    switchTest = app.arguments().contains("--self-test-switch");
+    testing = switchTest || app.arguments().contains("--self-test");
+    std::unique_ptr<QTemporaryDir> scratch;
+    if (switchTest) {
+        scratch = std::make_unique<QTemporaryDir>();
+        if (!scratch->isValid()) return 1;
+        app.setProperty("cardTestLibrary", scratch->path());
+        QSettings("LyricsScreenTests", "SyncAssistant").clear();
+        cards::Draft d;
+        d.name = "测试角色";
+        d.images["neutral"] = ":/builtin/resources/assets/icon.png";
+        d.description = "这是独立的临时测试角色。";
+        try { cards::install(d, root); } catch (QString) { return 1; }
+    }
     if (testing)
         QDir().mkpath(root + "/.cache");
     QString instance = testing ? "LyricsScreen.NativeTest" : "LyricsScreen.SyncAssistant.v1";
@@ -1224,15 +1431,26 @@ int main(int argc, char **argv) {
     QLocalServer server;
     if (!server.listen(instance))
         return 1;
-    Assistant window;
-    QObject::connect(&server, &QLocalServer::newConnection, &window, [&] {
-        while (auto s = server.nextPendingConnection()) {
-            s->disconnectFromServer();
-            s->deleteLater();
-        }
-        window.restore();
-    });
-    window.show();
-    return app.exec();
+    int result;
+    do {
+        QSettings settings(testing ? "LyricsScreenTests" : "LyricsScreen", "SyncAssistant");
+        selectedRoot = testing && !switchTest ? root : cards::path(root, settings.value("character_id").toString());
+        if (selectedRoot.isEmpty()) selectedRoot = root;
+        petName = selectedRoot == root ? cards::builtinName : characterName(selectedRoot);
+        assets = cards::resources(root,selectedRoot) + "/assets";
+        app.setWindowIcon(QIcon(assets + "/icon.png"));
+        Assistant window;
+        QObject::connect(&server, &QLocalServer::newConnection, &window, [&] {
+            while (auto s = server.nextPendingConnection()) {
+                s->disconnectFromServer();
+                s->deleteLater();
+            }
+            window.restore();
+        });
+        window.show();
+        result = app.exec();
+        window.shutdown();
+    } while (result == reloadCharacter);
+    return switchTest && switchStage != 3 ? 1 : result;
 }
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) { return main(__argc, __argv); }

@@ -1,1 +1,17 @@
-<RCC><qresource prefix="/"><file>defaults.json</file><file>prompts.json</file></qresource></RCC>
+<RCC>
+  <qresource prefix="/">
+    <file>defaults.json</file>
+    <file>prompts.json</file>
+  </qresource>
+  <qresource prefix="/builtin/resources">
+    <file alias="CHARACTER_CARD.md">../../desktop/resources/CHARACTER_CARD.md</file>
+    <file alias="assets/icon.png">../../desktop/resources/assets/icon.png</file>
+    <file alias="assets/character_chibi/neutral/1.png">../../desktop/resources/assets/character_chibi/neutral/kisaki.png</file>
+    <file alias="assets/character_chibi/happy/1.png">../../desktop/resources/assets/character_chibi/happy/kisaki.png</file>
+    <file alias="assets/character_chibi/shy/1.png">../../desktop/resources/assets/character_chibi/shy/kisaki.png</file>
+    <file alias="assets/character_chibi/sad/1.png">../../desktop/resources/assets/character_chibi/sad/kisaki.png</file>
+    <file alias="assets/character_chibi/angry/1.png">../../desktop/resources/assets/character_chibi/angry/kisaki.png</file>
+    <file alias="assets/character_chibi/surprised/1.png">../../desktop/resources/assets/character_chibi/surprised/kisaki.png</file>
+    <file alias="assets/character_chibi/smug/1.png">../../desktop/resources/assets/character_chibi/smug/kisaki.png</file>
+  </qresource>
+</RCC>
