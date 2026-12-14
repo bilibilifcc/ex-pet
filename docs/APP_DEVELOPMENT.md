@@ -42,8 +42,8 @@ flowchart TD
 
 1. 在 `common/apps/` 创建 `example_app.h/.cpp`，提供工厂及进入／离开接口。复用 `monochrome` 和现有字体，避免每个应用重复加载字体。
 2. 在 `apps/app_registry.cpp` 添加一项定义，在适配工厂里注入需要的服务。`available` 可选，用于资源或能力未就绪时禁用入口；当前首页只在启动时计算禁用状态，打开时管理器再次检查。
-3. 在 `main/CMakeLists.txt` 的 `SRCS` 加入源文件。首页会按登记顺序自动增加卡片，`common/launcher.cpp` 每两项生成一个横向吸附页。
-4. 运行 `scripts\build.cmd`。在仓库根目录运行 `ctest --preset simulator -R navigation` 验证翻页和两侧返回。用户授权烧录后手动验收进入、双侧边缘向内滑动返回、再次进入、后台任务及 Wi-Fi 文件管理。
+3. 在 `main/CMakeLists.txt` 的 `SRCS` 加入源文件。`common/launcher.cpp` 按注册顺序在同一行排布图标。四个图标正好填满可视区域，额外图标向右延伸，直接滚动查看。
+4. 运行 `scripts\build.cmd`。在仓库根目录运行 `ctest --preset simulator -R navigation` 验证连续滚动、边界和两侧返回。用户授权烧录后手动验收进入、双侧边缘向内滑动返回、再次进入、后台任务及 Wi-Fi 文件管理。
 
 下面是界面模块的最小实现示例，头文件声明对应的三个函数即可：
 

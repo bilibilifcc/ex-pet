@@ -5,7 +5,8 @@
 <p align="center">让桌宠从 Windows 桌面走到一块 6.2 英寸的小屏上。</p>
 <p align="center">
   <a href="docs/REPRODUCE.md">复刻指南</a> ·
-  <a href="desktop/README.md">更换角色与声音</a> ·
+  <a href="docs/CHARACTER_CARDS.md">角色卡制作指南</a> ·
+  <a href="desktop/README.md">语音资源</a> ·
   <a href="docs/NETWORK.md">联网排查</a> ·
   <a href="LICENSE">AGPL-3.0</a>
 </p>
@@ -37,9 +38,15 @@ EX桌宠由 Windows 上位机和 ESP32-P4 触控屏组成。电脑负责角色�
 | :---: | :---: |
 | ![屏幕连接、歌词校准和桌宠入口](assets/demo/native-home.png) | ![桌宠大小、置顶、全屏隐藏和主题设置](assets/demo/native-settings.png) |
 
+### 制作和切换角色
+
+把[角色卡制作指南](docs/CHARACTER_CARDS.md)和自己的角色想法发给 AI，拿到成品后解压，在 `ex-pet-card-maker.exe` 中导入 JSON。也可以手工填写名称和设定，选择一张主立绘即可添加。
+
+在「设置 → 角色」刷新、搜索或切换角色。点「详情」可查看设定、编辑或删除自定义卡。内置月社妃固定只读。已连接的屏幕会同步名称和立绘。[模型格式与角色记忆](docs/PET.md)
+
 ### 在小屏上切换应用
 
-左右滑动首页，在「桌宠、歌词」和「时钟、设置」两页之间切换。进入应用后，从左边缘向右滑或右边缘向左滑即可返回上一层。新版已移除 SD 卡播放器，旧文件可通过「Wi-Fi 文件」管理。
+首页一行显示「桌宠、歌词、时钟、设置」。超过四个应用时，左右拖动可连续滚动，首尾不循环。进入应用后，从左边缘向右滑或右边缘向左滑即可返回上一层。新版已移除 SD 卡播放器，旧文件可通过「Wi-Fi 文件」管理。
 
 电脑默认使用小屏的灰阶配色。想恢复原先的主题和强调色，可以关闭「设置 → 桌宠与外观 → 使用屏幕配色」。
 

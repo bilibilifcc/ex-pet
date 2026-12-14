@@ -21,13 +21,7 @@ build.cmd "-DLYRICS_VOICE_PACK=C:/packs/new-voice.zip"
 
 ## 更换角色
 
-复制本仓库的 `desktop/resources` 作为模板。修改 UTF-8 的 `name.txt` 第一行和 `CHARACTER_CARD.md`，替换 `assets/icon.png` 与 `assets/character_chibi/neutral/*.png`。可选的表情目录为 angry、happy、sad、shy、smug、surprised。缺少表情时使用 neutral。用下列命令从自定义目录构建。
-
-```bat
-build.cmd "-DLYRICS_CHARACTER_DIR=C:/packs/character"
-```
-
-角色与语音可以独立选择。切换角色仍沿用当前 Windows 用户的聊天记录和设置。增量安装不会删除旧文件。更换立绘文件名或删减表情时，将旧产物目录另存后再构建，或用 CPack 生成全新的 ZIP。已安装程序也可以在退出后整体换掉 `resources` 目录。
+内置月社妃的设定和立绘随上位机编译，保留为固定只读角色。使用 `ex-pet-card-maker.exe` 制作或导入自定义卡，在「设置 → 角色」中管理。每个角色独立保存聊天记录。详见[角色卡制作指南](../docs/CHARACTER_CARDS.md)。
 
 ## 构建开关
 
