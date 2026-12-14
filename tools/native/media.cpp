@@ -367,14 +367,16 @@ struct Board {
                     {"message", QString("屏幕已确认歌词时间轴：%1 行")
                                     .arg(state["lyrics"].toObject()["lines"].toArray().size())}});
         }
-        if (ack["artwork_capability"] == "artwork_rgb565_v1" && artKey != timeline + coverKey) {
-            if (identity != coverKey) {
-                artwork.load(cover);
-                identity = coverKey;
+        const bool coverOnly = ack["cover_only"].toBool();
+        const QString cacheKey = (coverOnly ? "cover:" : "full:") + coverKey;
+        if (ack["artwork_capability"] == "artwork_rgb565_v1" && artKey != timeline + cacheKey) {
+            if (identity != cacheKey) {
+                artwork.load(cover, coverOnly);
+                identity = cacheKey;
             }
             if (!ack.contains("artwork_id") || ack["artwork_id"] != artwork.id)
                 artwork.publish(*link, timeline);
-            artKey = timeline + coverKey;
+            artKey = timeline + cacheKey;
         }
     }
 };

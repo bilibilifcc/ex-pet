@@ -48,7 +48,7 @@ QByteArray rgb565(QImage image) {
     return QByteArray((const char *)rgb.constBits(), int(rgb.sizeInBytes()));
 }
 } // namespace
-void Artwork::load(QByteArray bytes) {
+void Artwork::load(QByteArray bytes, bool coverOnly) {
     *this = {};
     if (bytes.isEmpty() || bytes.size() > 4194304)
         return;
@@ -65,10 +65,16 @@ void Artwork::load(QByteArray bytes) {
     if (src.isNull())
         return;
     auto square = fit(src, 216, 216);
-    colors(square, dominant, accent);
     QImage cover(216, 216, QImage::Format_RGB32);
     cover.fill(QColor(16, 26, 33));
     QPainter(&cover).drawImage(0, 0, square);
+    data = rgb565(cover);
+    if (coverOnly) {
+        id = sha(data);
+        return;
+    }
+    // Older firmware still expects the blurred background and color hints.
+    colors(square, dominant, accent);
     auto bg = fit(src, 320, 113).convertToFormat(QImage::Format_RGB32);
     // Three box passes approximate a Gaussian with sigma 9.
     for (int pass = 0; pass < 6; ++pass) {
@@ -90,7 +96,7 @@ void Artwork::load(QByteArray bytes) {
     QPainter p(&bg);
     p.fillRect(bg.rect(), QColor(16, 26, 33, 186));
     p.end();
-    data = rgb565(cover) + rgb565(bg);
+    data += rgb565(bg);
     id = sha(data + QByteArray((char *)&accent, 4) + QByteArray((char *)&dominant, 4));
 }
 void Artwork::publish(Link &port, QString track) {

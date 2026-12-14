@@ -75,6 +75,29 @@ static bool valid_state(const cJSON *state, bool timeline) {
     }
     return true;
 }
+static void send_reply(cJSON *root) {
+    char *json = cJSON_PrintUnformatted(root);
+    if (json) {
+        auto frame = lyrics_wire::encode(json);
+        httpd_ws_frame_t packet = {};
+        packet.type = HTTPD_WS_TYPE_BINARY;
+        packet.payload = frame.data();
+        packet.len = frame.size();
+        if (current_request) httpd_ws_send_frame(current_request, &packet);
+        cJSON_free(json);
+    }
+    cJSON_Delete(root);
+}
+// A block ACK needs no heap walk, SD query or UI state snapshot.
+static void block_ack(uint32_t sequence, const char *error) {
+    auto *root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "v", 1);
+    cJSON_AddNumberToObject(root, "seq", sequence);
+    cJSON_AddStringToObject(root, "service", "LyricsP4");
+    cJSON_AddBoolToObject(root, "ok", !error);
+    if (error) cJSON_AddStringToObject(root, "error", error);
+    send_reply(root);
+}
 static void reply(double sequence, bool ok, const char *error = "", bool offer_bulk = false) {
     auto *root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, "v", 1);
@@ -88,6 +111,7 @@ static void reply(double sequence, bool ok, const char *error = "", bool offer_b
     cJSON_AddStringToObject(root, "display_mode", active_mode.c_str());
     cJSON_AddBoolToObject(root, "bilingual", active_bilingual);
     cJSON_AddStringToObject(root, "artwork_capability", "artwork_rgb565_v1");
+    cJSON_AddBoolToObject(root, "cover_only", true);
     cJSON_AddStringToObject(root, "artwork_id", artwork_id());
     cJSON_AddNumberToObject(root, "psram_free", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     cJSON_AddNumberToObject(root, "internal_free", heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
@@ -96,17 +120,7 @@ static void reply(double sequence, bool ok, const char *error = "", bool offer_b
     cJSON_AddNumberToObject(root, "sd_sectors", storage_sector_count());
     cJSON_AddStringToObject(root, "id", active_id.c_str());
     cJSON_AddStringToObject(root, "error", error);
-    char *json = cJSON_PrintUnformatted(root);
-    if (json) {
-        auto frame = lyrics_wire::encode(json);
-        httpd_ws_frame_t packet = {};
-        packet.type = HTTPD_WS_TYPE_BINARY;
-        packet.payload = frame.data();
-        packet.len = frame.size();
-        if (current_request) httpd_ws_send_frame(current_request, &packet);
-        cJSON_free(json);
-    }
-    cJSON_Delete(root);
+    send_reply(root);
 }
 static void receive(const std::string &json) {
     const char *end = nullptr;
@@ -219,7 +233,7 @@ static esp_err_t websocket(httpd_req_t *req) {
             else {
                 const char *error = ready ? artwork_block(active_id, b.offset, b.total, b.data, b.size) : "fonts_missing";
                 if (!error) last_sync = now;
-                reply(b.seq, !error, error ? error : "");
+                block_ack(b.seq, error);
             }
         } else session->decoder.feed(payload, packet.len, receive);
         current_request = nullptr;

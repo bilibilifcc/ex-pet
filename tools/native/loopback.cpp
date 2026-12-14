@@ -87,6 +87,8 @@ int main(int argc, char **argv) {
                 ack["service"] = "LyricsP4";
                 if (type == "art_begin") {
                     if (binary) ack["bulk"] = "BLK1";
+                    cover.clear();
+                    coverWire = 0;
                     coverId = data["id"].toString();
                 } else if (type == "art_chunk") {
                     check(!binary, "cover fallback only");
@@ -206,6 +208,14 @@ int main(int argc, char **argv) {
         art.publish(port, "sample");
         check(cover == art.data && coverId == art.id, "cover transport");
         check(!binary || coverWire == cover.size() + 6 * int(bulk_wire::header), "binary overhead");
+        if (binary) {
+            const auto full = cover;
+            art.load(buffer.data(), true);
+            art.publish(port, "sample");
+            check(cover.size() == 216 * 216 * 2 && full.startsWith(cover) && coverId == sha(cover),
+                  "compact cover must preserve every visible pixel");
+            check(coverWire == cover.size() + 3 * int(bulk_wire::header), "compact cover overhead");
+        }
         fprintf(stdout, "Cover transfer: %d bytes, download: %d requests\n", coverWire, downloads);
     } catch (QString error) {
         fprintf(stderr, "unexpected failure: %s\n", qPrintable(error));
