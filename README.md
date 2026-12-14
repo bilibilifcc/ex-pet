@@ -9,7 +9,7 @@
   <a href="docs/NETWORK.md">联网排查</a> ·
   <a href="LICENSE">AGPL-3.0</a>
 </p>
-EX桌宠由 Windows 上位机和 ESP32-P4 触控屏组成。电脑负责角色对话、日语语音合成和 QQ 音乐歌词同步。小屏通过 Wi-Fi 接收表情、中文台词和声音。关掉电脑后，小屏还能读卡播放音乐，或当作桌面时钟。
+EX桌宠由 Windows 上位机和 ESP32-P4 触控屏组成。电脑负责角色对话、日语语音合成和 QQ 音乐歌词同步。小屏通过 Wi-Fi 接收表情、中文台词和声音。断开电脑后，小屏仍可独立显示时钟。
 
 <img src="./assets/demo/main.jpg" alt="测试窗口">
 
@@ -37,6 +37,18 @@ EX桌宠由 Windows 上位机和 ESP32-P4 触控屏组成。电脑负责角色�
 | :---: | :---: |
 | ![屏幕连接、歌词校准和桌宠入口](assets/demo/native-home.png) | ![桌宠大小、置顶、全屏隐藏和主题设置](assets/demo/native-settings.png) |
 
+### 在小屏上切换应用
+
+左右滑动首页，在「桌宠、歌词」和「时钟、设置」两页之间切换。进入应用后，从左边缘向右滑或右边缘向左滑即可返回上一层。新版已移除 SD 卡播放器，旧文件可通过「Wi-Fi 文件」管理。
+
+电脑默认使用小屏的灰阶配色。想恢复原先的主题和强调色，可以关闭「设置 → 桌宠与外观 → 使用屏幕配色」。
+
+### 通过 Wi-Fi 管理内存卡
+
+在屏幕「设置 → 文件管理」开启临时授权，电脑点击「Wi-Fi 文件」，输入六位连接码后刷新。可在可信局域网内上传、下载、改名和删除资源。传输结束后可以立即关闭授权。
+
+![Wi-Fi 文件管理](assets/demo/native-files.png)
+
 ### 跟着音乐看歌词
 
 歌词显示依赖 Windows 系统媒体会话和本地歌词缓存。能看到歌名却没有歌词时，进入「设置 → 歌词与同步 → 歌词目录」选择存放 `*_qm.qrc` 的文件夹，按需开启子目录搜索。
@@ -63,7 +75,7 @@ EX桌宠由 Windows 上位机和 ESP32-P4 触控屏组成。电脑负责角色�
 | 想了解什么 | 入口 |
 | --- | --- |
 | 从零搭建、实机验收 | [复刻指南](docs/REPRODUCE.md) · [网络](docs/NETWORK.md) · [接线与协议](docs/USAGE.md) |
-| 小屏操作 | [首页](docs/APPS.md) · [桌宠](docs/PET.md) · [音乐](docs/MUSIC.md) · [时钟](docs/CLOCK.md) |
+| 小屏操作 | [首页](docs/APPS.md) · [桌宠](docs/PET.md) · [时钟](docs/CLOCK.md) |
 | 继续开发 | [架构](docs/ARCHITECTURE.md) · [应用开发](docs/APP_DEVELOPMENT.md) · [电量](docs/BATTERY.md) · [功耗](docs/POWER.md) · [历史验证](docs/VALIDATION.md) |
 
 ## 硬件与开源项目

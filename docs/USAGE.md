@@ -12,7 +12,7 @@
 
 首次使用读卡器准备 SD 卡。运行时仅板端挂载 FAT。
 
-在屏幕“设置 → 文件管理”开启 10 分钟远程管理。在新上位机填入设备 IP，点击“Wi-Fi 文件”，输入六位连接码并刷新。支持管理音乐、字体、桌宠和时钟资源目录。请在可信局域网使用，WebSocket 不加密。传输结束可立即在屏幕关闭授权。
+在屏幕“设置 → 文件管理”开启 10 分钟远程管理。在新上位机填入设备 IP，点击“Wi-Fi 文件”，输入六位连接码并刷新。支持管理桌宠、字体、时钟资源和旧版音乐目录。请在可信局域网使用，WebSocket 不加密。传输结束可立即在屏幕关闭授权。
 
 将 `sdcard/fonts`、`sdcard/clocks` 和 `sdcard/pet` 复制到 FAT32 内存卡根目录。也可按 [联网指南](NETWORK.md) 将 `wifi.example.json` 改名为 `wifi.json`、填写路由器信息，最终应为：
 
@@ -116,10 +116,20 @@ Hosted 先建立 Slot 1，SD 卡随后挂载 Slot 0。USB Serial/JTAG 用于烧�
 - `timeline`：包含 `id`、`state.track`、`state.lyrics.lines` 和 `state.offset_ms`。时间轴内容和歌曲信息计算 SHA-256；只在变化或重连时发送整曲。
 - 语言时间轴：`lyrics.display_mode` 为 `original/chinese/both`，`lyrics.bilingual` 控制三组双语排版，双语行可带最多4096字节的 `translation`。原文逐字字段保留；中文单语使用翻译文本与空词段。响应通过 `language_capability=bilingual_v1`、`display_mode/bilingual` 确认模式。
 - `sync`：包含相同 `id`、播放状态和偏移，不带歌词，每约200ms一次。所有时间单位为毫秒，逐字字段为 `text/start/end`。
-- `art_begin/art_chunk/art_commit/art_clear`：仅当开发板声明 `artwork_capability=artwork_rgb565_v1` 时使用。每个请求携带已确认的 `track_id`；begin 包含处理后图片的 SHA-256 ID、固定 `bytes=165632`、整包 `crc` 与24位 `accent/dominant`。chunk 使用递增字节偏移 `offset` 与最多12 KiB原始数据的 Base64 `data`。commit 校验长度、CRC、歌曲身份后在 LVGL 锁内切换；clear 恢复默认主题。`track.media_id` 由会话、标题、歌手和专辑计算，区分歌曲身份与时间轴ID。同一歌曲切换语言保留封面，时间轴响应返回的 `artwork_id` 用于避免重传；实际切歌清除旧图，同图不重复传输，旧固件自动跳过图片。
+- `art_begin/art_chunk/art_commit/art_clear`：仅当开发板声明 `artwork_capability=artwork_rgb565_v1` 时使用。每个封面控制请求携带已确认的 `track_id`；begin 包含处理后图片的 SHA-256 ID、`bytes`（新固件声明 `cover_only: true` 时为 93312，旧固件为 165632）、整包 `crc` 与24位 `accent/dominant`。旧版 chunk 使用递增字节偏移 `offset` 与最多12 KiB原始数据的 Base64 `data`。commit 校验长度、CRC、歌曲身份后在 LVGL 锁内切换；clear 恢复默认主题。`track.media_id` 由会话、标题、歌手和专辑计算，区分歌曲身份与时间轴ID。同一歌曲切换语言保留封面，时间轴响应返回的 `artwork_id` 用于避免重传；实际切歌清除旧图，同图不重复传输，旧固件自动跳过图片。
 - 响应增加 `artwork_capability/artwork_id/psram_free`；其余为 `v/seq/service/ok/fonts_ready/id/error`。时间轴不匹配返回 `need_timeline`；字体缺失返回 `fonts_missing`。最大2000行、20000个词段，时间轴行起始时间必须有序。
 
 WebSocket 利用 TCP 流控，直接发送完整 LYR1，不再沿用 USB 的1024字节／4ms写入节奏。确认超时从整帧发送结束后计算；明确的 `ui_busy` 响应保留连接和已确认的时间轴，稍后重试。`/health` 提供只读网络诊断，新 WebSocket 连接接管并关闭旧同步连接。
+
+**大块数据传输**
+
+新版只发送 216 × 216 的 RGB565 封面。隐藏的 320 × 113 模糊背景无需生成或传输。旧上位机发来的带背景数据仍能接收。
+
+在 `/ws` 的 `art_begin` 或 `/music` 的 `file_auth` 响应中，`bulk: "BLK1"` 表示可直接传输二进制。上位机每次最多连续发 4 块，按序检查每块的确认后再发送下一组。下载时为 `file_read` 增加 `binary: true`，一次请求返回一块。未协商成功时，仍用原来的 LYR1 和 Base64。语音保持 PAV2 协议。
+
+每条二进制 WebSocket 消息依次包含 ASCII 魔数 `BLK1`、CRC32、请求序号、字节偏移、总长度和最多 32 KiB 原始数据。四个整数均为小端无符号 32 位，CRC 从序号算到数据末尾。上传还会在提交时校验整文件 SHA-256，封面会校验曲目和整包 CRC。文件管理仍需六位连接码，连接仅适合可信局域网。
+
+**歌词同步时序**
 
 P4 每20ms按绝对位置更新填色，最多在最近样本后推算1秒；3秒无有效同步时冻结并显示离线，恢复后以新样本校正。此版未做 网络往返时延补偿，精确同步误差仍需上板实测。
 
@@ -139,13 +149,13 @@ P4 每20ms按绝对位置更新填色，最多在最近样本后推算1秒；3�
 
 双击 `scripts/启动歌词仿真.cmd`（或 `scripts/preview.cmd`）启动实时预览。仿真会独立启动8766端口的媒体服务，不占用开发板连接，也不影响现有 GUI 与开发板的同步；关闭预览时回收本次启动的服务。
 
-仿真与 P4 固件均启用：左侧216×216圆角专辑封面；背景将同一封面居中裁切，在320×113上进行 sigma=9 的可分离高斯卷积，放大至1280×452并压暗；从封面提取主色，自动调整当前歌词、进度条、播放状态和卡片色调，并提升强调色亮度。黑白封面使用中性色，没有封面或图片损坏时回退默认背景与主题。
+小屏显示 216 × 216 圆角专辑封面。歌词高亮和进度条使用灰阶配色，切歌不会改变背景。
 
 左侧卡片宽260像素，封面上、左、右留白均为22像素；歌词区域相应向左扩展至898像素宽，进度条与歌词左侧对齐。
 
 艺术家和上下文歌词过长时以28像素/秒循环滚动；无逐字时间的当前长句也自动滚动。有逐字时间的当前行继续跟随已唱区域横向移动。短文本不滚动，歌词内容不变时不重复启动动画。
 
-封面由 Windows 媒体会话 `Thumbnail` 读取，二进制通过 `/api/cover?id=内容指纹` 提供，状态只携带图片ID与元信息。同一封面仅下载和处理一次，切歌时清除旧封面，后台线程完成解码与模糊，LVGL 主线程负责替换图像。图片压缩数据最多4 MiB。仿真像素数据常驻约2.39 MiB；P4 由电脑端 Pillow 生成216×216封面和320×113模糊背景，转换成小端 RGB565 后通过 WebSocket 发送，板上放大背景四倍，图像常驻165,632字节，切换时最多两份。共用界面开关为 `LYRICS_ALBUM_COVER`。电脑端与仿真的裁切/模糊实现不同，边缘像素允许有轻微差异。
+封面由 Windows 媒体会话 `Thumbnail` 读取，二进制通过 `/api/cover?id=内容指纹` 提供，状态只携带图片ID与元信息。同一封面仅下载和处理一次，切歌时清除旧封面，后台线程完成解码与模糊，LVGL 主线程负责替换图像。图片压缩数据最多4 MiB。仿真像素数据常驻约2.39 MiB；当前上位机使用 Qt 缩放和裁切，单张封面占 93,312 字节，切换时板端至多持有新旧两张。共用界面开关为 `LYRICS_ALBUM_COVER`。电脑端与仿真的裁切/模糊实现不同，边缘像素允许有轻微差异。
 
 ```bat
 scripts\preview.cmd

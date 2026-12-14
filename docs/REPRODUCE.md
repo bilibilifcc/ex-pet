@@ -26,7 +26,7 @@
 scripts\prepare-sd.cmd G:\
 ```
 
-可以新建 `musics` 目录，放入一首自己的 MP3 和同名 LRC，方便离线验收。检查目录层级，避免多套一层 `sdcard`。
+检查目录层级，避免多套一层 `sdcard`。
 
 ```text
 G:\
@@ -34,10 +34,7 @@ G:\
 │  ├─ lyrics_regular.ttf
 │  └─ lyrics_medium.ttf
 ├─ clocks/nixie/
-├─ pet/yueshefei.bin
-└─ musics/
-   ├─ 夜航.mp3
-   └─ 夜航.lrc
+└─ pet/yueshefei.bin
 ```
 
 安全弹出内存卡，断电插卡。固件和卡内资源分开更新，重新烧录不会替你写入字体。
@@ -60,4 +57,4 @@ scripts\flash.cmd COM7
 idf.py -p COM7 monitor
 ```
 
-观察内存卡挂载、字体加载和 Hosted 握手日志。按 `Ctrl+]` 退出监视器。开机进入 EX桌宠 首页后检查触摸，打开「音乐」播放测试曲目，点击歌词切换频谱，从屏幕最右缘左滑返回。打开「时钟」检查数字和辉光管素材。
+观察内存卡挂载、字体加载和 Hosted 握手日志。按 `Ctrl+]` 退出监视器。开机进入 EX桌宠 首页后检查触摸，左右滑动切换首页，打开「桌宠」后从左边缘右滑返回。翻至第二页打开「时钟」，检查数字和辉光管素材，从右边缘左滑返回。
