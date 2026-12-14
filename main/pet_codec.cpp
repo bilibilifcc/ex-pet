@@ -11,7 +11,6 @@ i2c_master_bus_handle_t bus;
 i2s_chan_handle_t tx;
 esp_codec_dev_handle_t output;
 bool opened;
-constexpr int volume = 45;
 }
 esp_err_t pet_codec_prepare() {
     if (output) return ESP_OK;
@@ -34,7 +33,7 @@ esp_err_t pet_codec_prepare() {
         ret = i2s_new_channel(&channel, &tx, nullptr);
         if (ret != ESP_OK) return ret;
         i2s_std_config_t cfg = {};
-        cfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(44100);
+        cfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(24000);
         cfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
         cfg.gpio_cfg.mclk = GPIO_NUM_13; cfg.gpio_cfg.bclk = GPIO_NUM_12;
         cfg.gpio_cfg.ws = GPIO_NUM_10; cfg.gpio_cfg.dout = GPIO_NUM_9; cfg.gpio_cfg.din = I2S_GPIO_UNUSED;
@@ -64,15 +63,30 @@ esp_err_t pet_codec_prepare() {
     }
     return ESP_OK;
 }
-esp_err_t pet_codec_open(uint32_t rate) {
+esp_err_t pet_codec_set_volume(int volume) {
+    if (!opened) return ESP_ERR_INVALID_STATE;
+    if (volume == 0) return esp_codec_dev_set_out_mute(output, true);
+    // Set the level before unmuting to avoid a burst at the previous level.
+    int ret = esp_codec_dev_set_out_vol(output, volume);
+    return ret == ESP_OK ? esp_codec_dev_set_out_mute(output, false) : ret;
+}
+esp_err_t pet_codec_open(uint32_t rate, int volume) {
     esp_err_t ret = pet_codec_prepare();
     if (ret != ESP_OK) return ret;
     pet_codec_close();
     esp_codec_dev_sample_info_t info = {};
     info.sample_rate = rate; info.bits_per_sample = 16; info.channel = 2;
+    // The codec driver disables TX before reconfiguring the sample format on every open.
+    // A freshly initialized or previously closed channel is in READY, not RUNNING.
+    ret = i2s_channel_enable(tx);
+    if (ret != ESP_OK) return ret;
     ret = esp_codec_dev_open(output, &info);
+    if (ret != ESP_OK) esp_codec_dev_close(output);
     opened = ret == ESP_OK;
-    if (opened) esp_codec_dev_set_out_vol(output, volume);
+    if (opened) {
+        ret = pet_codec_set_volume(volume);
+        if (ret != ESP_OK) pet_codec_close();
+    }
     return ret;
 }
 esp_err_t pet_codec_write(void *pcm, size_t bytes) {

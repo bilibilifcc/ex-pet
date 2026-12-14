@@ -49,23 +49,53 @@ int main() {
         {"b", "", "B", AppIcon::Lyrics, "", "Lyrics", create<1>},
         {"c", "", "C", AppIcon::Clock, "", "Clock", create<2>},
         {"d", "", "D", AppIcon::Settings, "", "Settings", create<3>},
+        {"e", "", "E", AppIcon::Clock, "", "Fifth", create<4>},
     };
-    CHECK(app_manager_init(home, apps, 4));
-    create_launcher(home, apps, 4, false, LV_FONT_DEFAULT, LV_FONT_DEFAULT);
+    CHECK(app_manager_init(home, apps, 5));
+    create_launcher(home, apps, 4, false, LV_FONT_DEFAULT);
     lv_obj_update_layout(home);
     auto *launcher = lv_obj_get_child(home, 0);
+    auto *item = lv_obj_get_child(launcher, 0);
+    auto *tile = lv_obj_get_child(item, 0);
+    auto *name = lv_obj_get_child(item, 1);
+    CHECK(lv_obj_get_child_count(item) == 2 && lv_obj_get_width(tile) == 104 && lv_obj_get_height(tile) == 104);
+    CHECK(lv_obj_get_y(name) > lv_obj_get_y(tile) + lv_obj_get_height(tile));
+    CHECK(lv_obj_get_child_count(home) == 1 && lv_obj_get_child_count(launcher) == 4);
+    CHECK(lv_obj_get_scroll_right(launcher) == 0);
+    swipe(260, 150);
+    CHECK(lv_screen_active() == home && lv_obj_get_scroll_x(launcher) == 0);
+    lv_obj_t *first = nullptr;
+    for (int i = 0; i < 4; ++i) {
+        int x = 178 + 308 * i;
+        swipe(x, x);
+        CHECK(opened == i && lv_screen_active() != home);
+        if (i == 0) first = lv_screen_active();
+        swipe(5, 180);
+        CHECK(lv_screen_active() == home);
+    }
+    lv_obj_delete(launcher);
+    opened = -1;
+    create_launcher(home, apps, 5, false, LV_FONT_DEFAULT);
+    lv_obj_update_layout(home);
+    launcher = lv_obj_get_child(home, 0);
+    CHECK(lv_obj_get_child_count(home) == 1 && lv_obj_get_child_count(launcher) == 5);
+    CHECK(lv_obj_get_scroll_right(launcher) == 308);
+    swipe(900, 818);
+    CHECK(opened == -1 && lv_obj_get_scroll_x(launcher) > 0 && lv_obj_get_scroll_x(launcher) < 308);
     swipe(1100, 160);
-    CHECK(opened == -1 && lv_obj_get_scroll_x(launcher) == 1280);
-    swipe(250, 250);
-    CHECK(opened == 2 && lv_screen_active() != home);
+    CHECK(opened == -1 && lv_obj_get_scroll_x(launcher) == 308);
+    swipe(1100, 160);
+    CHECK(lv_obj_get_scroll_x(launcher) == 308 && lv_screen_active() == home);
+    swipe(1102, 1102);
+    CHECK(opened == 4 && lv_screen_active() != home);
     swipe(5, 109);
     CHECK(lv_screen_active() != home);
     swipe(5, 180);
-    CHECK(lv_screen_active() == home && lv_obj_get_scroll_x(launcher) == 1280);
+    CHECK(lv_screen_active() == home && lv_obj_get_scroll_x(launcher) == 308);
     swipe(180, 1050);
     CHECK(lv_obj_get_scroll_x(launcher) == 0);
-    swipe(260, 260);
-    CHECK(opened == 0);
+    swipe(178, 178);
+    CHECK(lv_screen_active() == first);
     swipe(800, 400);
     CHECK(lv_screen_active() != home);
     swipe(1274, 1090);

@@ -4,6 +4,9 @@
 #include "battery.h"
 #include "esp_system.h"
 #include "esp_attr.h"
+#include "esp_timer.h"
+#include "nvs.h"
+#include <atomic>
 #include "storage.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -18,6 +21,7 @@ namespace {
 struct Command {
     pet_audio::Stream *speech = nullptr;
     bool system_power = false;
+    bool volume_wake = false;
     SystemPowerCommand power = SystemPowerCommand::Restart;
 };
 pet_audio::Stream *speech_stream;
@@ -25,6 +29,31 @@ size_t speech_offset;
 bool output_open;
 std::mutex state_lock;
 SystemPowerState power_state;
+AudioVolume volume;
+std::atomic<int> pending_volume{-1};
+int saved_volume = AudioVolume::initial;
+
+void restore_volume() {
+    nvs_handle_t nvs;
+    if (nvs_open("pet_audio", NVS_READONLY, &nvs) != ESP_OK) return;
+    uint8_t value;
+    if (nvs_get_u8(nvs, "volume", &value) == ESP_OK && AudioVolume::valid(value))
+        volume.percent = saved_volume = value;
+    nvs_close(nvs);
+}
+void save_volume(int value) {
+    if (saved_volume == value) return;
+    nvs_handle_t nvs;
+    esp_err_t ret = nvs_open("pet_audio", NVS_READWRITE, &nvs);
+    if (ret == ESP_OK) {
+        ret = nvs_set_u8(nvs, "volume", uint8_t(value));
+        if (ret == ESP_OK) ret = nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+    std::lock_guard<std::mutex> guard(state_lock);
+    if (ret == ESP_OK) saved_volume = value;
+    if (volume.percent == value) volume.save_failed = ret != ESP_OK;
+}
 QueueHandle_t queue;
 TaskHandle_t worker_task;
 // One 2048-byte mono PCM block expanded to two I2S channels.
@@ -71,9 +100,29 @@ void power_command(SystemPowerCommand action) {
 }
 
 void worker(void *) {
+    int level = saved_volume;
+    int64_t save_at = 0;
     while (true) {
         Command c;
-        if (xQueueReceive(queue, &c, speech_stream ? 0 : portMAX_DELAY) == pdTRUE) {
+        const TickType_t wait = speech_stream ? 0 : save_at ? pdMS_TO_TICKS(100) : portMAX_DELAY;
+        const bool received_command = xQueueReceive(queue, &c, wait) == pdTRUE;
+        const int requested = pending_volume.exchange(-1);
+        if (requested >= 0) {
+            level = requested;
+            save_at = esp_timer_get_time() + 750000;
+            if (output_open && pet_codec_set_volume(level) != ESP_OK) {
+                speech_stream->state.store(pet_audio::State::Failed);
+                stop();
+                std::lock_guard<std::mutex> guard(state_lock);
+                volume.output_failed = true;
+            }
+        }
+        // Coalesce drag events. Avoid flash writes while I2S is feeding the speaker.
+        if (save_at && (c.system_power || (!speech_stream && esp_timer_get_time() >= save_at))) {
+            save_volume(level);
+            save_at = 0;
+        }
+        if (received_command && !c.volume_wake) {
             if (c.system_power) power_command(c.power);
             else {
                 stop();
@@ -87,7 +136,9 @@ void worker(void *) {
                     uint32_t(uint32_t(esp_timer_get_time() / 1000) - stream->touched_ms.load()) > pet_audio::receive_timeout_ms)) {
                 stream->aborted.store(true); stop();
             } else if (!output_open && (received >= pet_audio::prebuffer_bytes || received == stream->total)) {
-                if (pet_codec_open(24000) != ESP_OK) {
+                if (pet_codec_open(24000, level) != ESP_OK) {
+                    std::lock_guard<std::mutex> guard(state_lock);
+                    volume.output_failed = true;
                     stream->state.store(pet_audio::State::Failed); stream->aborted.store(true); stop();
                 } else {
                     output_open = true; stream->state.store(pet_audio::State::Playing);
@@ -114,6 +165,7 @@ void worker(void *) {
 } // namespace
 
 esp_err_t pet_playback_start() {
+    restore_volume();
     queue = xQueueCreate(8, sizeof(Command));
     if (!queue) return ESP_ERR_NO_MEM;
     if (xTaskCreateWithCaps(worker, "pet_playback", 12288, nullptr, 5, &worker_task,
@@ -123,6 +175,26 @@ esp_err_t pet_playback_start() {
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
+}
+bool pet_volume_snapshot(AudioVolume &state) {
+    if (!queue) return false;
+    std::lock_guard<std::mutex> guard(state_lock);
+    state = volume;
+    return true;
+}
+bool pet_volume_set(int percent) {
+    if (!queue || !AudioVolume::valid(percent)) return false;
+    std::lock_guard<std::mutex> guard(state_lock);
+    if (power_state.pending) return false;
+    if (volume.percent == percent && !volume.save_failed && !volume.output_failed) return true;
+    volume = {percent, false, false};
+    // Only wake the worker for the first outstanding update. A full queue already wakes it.
+    if (pending_volume.exchange(percent) < 0) {
+        Command c{};
+        c.volume_wake = true;
+        xQueueSend(queue, &c, 0);
+    }
+    return true;
 }
 bool pet_playback_stop() {
     Command c{};

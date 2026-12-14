@@ -41,6 +41,9 @@ bool (*storage_ready)();
 DisplayPowerActions display_actions;
 BatteryActions battery_actions;
 SystemPowerActions power_actions;
+AudioVolumeActions volume_actions;
+lv_obj_t *volume_slider, *volume_caption;
+bool volume_dragging, refreshing_volume;
 lv_obj_t *restart_button, *shutdown_button, *power_note;
 void power_status();
 lv_obj_t *battery_voltage, *battery_percent, *battery_status, *battery_usb;
@@ -83,14 +86,45 @@ void enable(lv_obj_t *obj, bool enabled) {
     else lv_obj_add_state(obj, LV_STATE_DISABLED);
 }
 
+void volume_label(int value) {
+    char caption[32];
+    if (value == 0) lv_label_set_text(volume_caption, tr("静音", "Muted"));
+    else {
+        snprintf(caption, sizeof(caption), "%d%%", value);
+        lv_label_set_text(volume_caption, caption);
+    }
+}
+void volume_changed(lv_event_t *event) {
+    if (refreshing_volume) return;
+    auto code = lv_event_get_code(event);
+    if (code == LV_EVENT_PRESSED) { volume_dragging = true; return; }
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) volume_dragging = false;
+    else if (code != LV_EVENT_VALUE_CHANGED) return;
+    const int value = lv_slider_get_value(volume_slider);
+    volume_label(value);
+    if (!volume_actions.set || !volume_actions.set(value))
+        lv_label_set_text(power_note, tr("音量调整失败", "Volume update failed"));
+}
 void power_status() {
     if (section != Section::System || !power_note) return;
     SystemPowerState state;
     const bool available = power_actions.request && power_actions.snapshot && power_actions.snapshot(state);
+    AudioVolume audio;
+    const bool has_volume = volume_actions.set && volume_actions.snapshot && volume_actions.snapshot(audio);
+    enable(volume_slider, has_volume && !state.pending);
+    if (!volume_dragging) {
+        refreshing_volume = true;
+        lv_slider_set_value(volume_slider, has_volume ? audio.percent : 0, LV_ANIM_OFF);
+        if (has_volume) volume_label(audio.percent);
+        else lv_label_set_text(volume_caption, "--");
+        refreshing_volume = false;
+    }
     enable(restart_button, available && !state.pending);
     enable(shutdown_button, available && !state.pending && state.shutdown_available);
     lv_label_set_text(power_note, !available ? tr("系统服务不可用", "System service unavailable") :
         state.pending ? tr("正在处理…", "Please wait...") : !state.message.empty() ? state.message.c_str() :
+        audio.output_failed ? tr("扬声器输出失败", "Speaker output failed") :
+        audio.save_failed ? tr("音量已生效，保存失败", "Volume changed but not saved") :
         !state.shutdown_available ? tr("电源管理芯片不可用，暂不能关机", "Power controller unavailable") : "");
 }
 void power_clicked(lv_event_t *event) {
@@ -491,6 +525,7 @@ lv_obj_t *settings_app_create(const AppServices &services) {
     display_actions = services.display;
     battery_actions = services.battery;
     power_actions = services.power;
+    volume_actions = services.volume;
     actions = services.wifi;
     clock_config = services.clock;
     confirmed_style = clock_config.initial;
@@ -611,9 +646,23 @@ lv_obj_t *settings_app_create(const AppServices &services) {
 
     auto *system_page = sections[5];
     text(system_page, tr("系统", "System"), 24, 22, 840, body);
-    restart_button = button(system_page, tr("重启设备", "Restart device"), 28, 82, 900, 60, power_clicked);
-    shutdown_button = button(system_page, tr("关机", "Shut down"), 28, 156, 900, 60, power_clicked);
-    power_note = text(system_page, "", 28, 244, 900, body, muted);
+    scroll_page(system_page);
+    text(system_page, tr("扬声器音量", "Speaker volume"), 28, 82, 268, body);
+    volume_caption = text(system_page, "--", 796, 82, 132, body);
+    lv_obj_set_style_text_align(volume_caption, LV_TEXT_ALIGN_RIGHT, 0);
+    volume_slider = lv_slider_create(system_page);
+    lv_obj_set_pos(volume_slider, 316, 96);
+    lv_obj_set_size(volume_slider, 450, 10);
+    lv_obj_set_ext_click_area(volume_slider, 20);
+    lv_slider_set_range(volume_slider, 0, 100);
+    lv_obj_set_style_bg_color(volume_slider, lv_color_hex(control), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(volume_slider, lv_color_hex(accent), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(volume_slider, lv_color_hex(accent), LV_PART_KNOB);
+    lv_obj_add_event_cb(volume_slider, volume_changed, LV_EVENT_ALL, nullptr);
+    enable(volume_slider, false);
+    restart_button = button(system_page, tr("重启设备", "Restart device"), 28, 148, 900, 60, power_clicked);
+    shutdown_button = button(system_page, tr("关机", "Shut down"), 28, 222, 900, 60, power_clicked);
+    power_note = text(system_page, "", 28, 292, 900, body, muted);
     enable(restart_button, false); enable(shutdown_button, false);
 
     password_screen = monochrome::screen(small);

@@ -12,17 +12,17 @@
 namespace {
 using namespace monochrome;
 lv_obj_t *home, *wifi_icon, *battery_fill, *battery_caption, *battery_charge;
-const lv_font_t *small, *title;
+const lv_font_t *small, *body;
 bool localized;
 
 }
 
 void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions actions,
-                   const ClockUiConfig &clock, bool (*storage_ready)(), DisplayPowerActions display, BatteryActions battery_actions, SystemPowerActions power_actions) {
+                   const ClockUiConfig &clock, bool (*storage_ready)(), DisplayPowerActions display, BatteryActions battery_actions, SystemPowerActions power_actions, AudioVolumeActions volume) {
     lyrics_ui_set_active(false);
     localized = lyrics_ui_small_font() != nullptr;
     small = localized ? lyrics_ui_small_font() : LV_FONT_DEFAULT;
-    title = localized ? lyrics_ui_title_font() : LV_FONT_DEFAULT;
+    body = localized ? lyrics_ui_body_font() : LV_FONT_DEFAULT;
     home = monochrome::screen(small);
     auto *status = lv_obj_create(home);
     lv_obj_remove_style_all(status);
@@ -60,11 +60,11 @@ void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions ac
     lv_obj_center(battery_charge);
     lv_obj_add_flag(battery_charge, LV_OBJ_FLAG_HIDDEN);
 
-    app_registry_configure({lyrics_screen, lyrics_ready, actions, clock, storage_ready, display, battery_actions, power_actions});
+    app_registry_configure({lyrics_screen, lyrics_ready, actions, clock, storage_ready, display, battery_actions, power_actions, volume});
     size_t count = 0;
     const auto *definitions = app_registry(count);
     if (!app_manager_init(home, definitions, count)) return;
-    create_launcher(home, definitions, count, localized, title, small);
+    create_launcher(home, definitions, count, localized, body);
     lv_obj_add_flag(lyrics_screen, LV_OBJ_FLAG_CLICKABLE);
     app_manager_home();
 }

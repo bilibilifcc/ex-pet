@@ -1,5 +1,6 @@
 #pragma once
 #include "clock_ui.h"
+#include "audio_volume.h"
 #include "display_power_state.h"
 #include "battery_state.h"
 #include "system_power_state.h"
@@ -34,4 +35,5 @@ struct AppServices {
     DisplayPowerActions display;
     BatteryActions battery;
     SystemPowerActions power;
+    AudioVolumeActions volume;
 };

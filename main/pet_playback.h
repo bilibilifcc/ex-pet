@@ -1,5 +1,8 @@
 #pragma once
 #include "system_power_state.h"
+#include "audio_volume.h"
+bool pet_volume_snapshot(AudioVolume &state);
+bool pet_volume_set(int percent);
 #include "esp_err.h"
 esp_err_t pet_playback_start();
 // Retains a stream reference on successful enqueue.
