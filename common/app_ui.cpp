@@ -20,7 +20,7 @@ void open_application(lv_event_t *event) {
 }
 
 void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions actions,
-                   const ClockUiConfig &clock, MusicActions music, DisplayPowerActions display, BatteryActions battery_actions, SystemPowerActions power_actions) {
+                   const ClockUiConfig &clock, bool (*storage_ready)(), DisplayPowerActions display, BatteryActions battery_actions, SystemPowerActions power_actions) {
     lyrics_ui_set_active(false);
     localized = lyrics_ui_small_font() != nullptr;
     small = localized ? lyrics_ui_small_font() : LV_FONT_DEFAULT;
@@ -64,7 +64,7 @@ void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions ac
     lv_obj_center(battery_charge);
     lv_obj_add_flag(battery_charge, LV_OBJ_FLAG_HIDDEN);
 
-    app_registry_configure({lyrics_screen, lyrics_ready, actions, clock, music, display, battery_actions, power_actions});
+    app_registry_configure({lyrics_screen, lyrics_ready, actions, clock, storage_ready, display, battery_actions, power_actions});
     size_t count = 0;
     const auto *definitions = app_registry(count);
     LV_ASSERT(app_manager_init(home, definitions, count));

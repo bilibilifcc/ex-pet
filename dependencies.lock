@@ -13,16 +13,6 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 1.1.6
-  espressif/esp_audio_codec:
-    component_hash: 16e2880dbdd5a72264051f750f33a6e5a38fd25621c83e3a32a85a152d2d2643
-    dependencies:
-    - name: idf
-      require: private
-      version: '>=4.4'
-    source:
-      registry_url: https://components.espressif.com/
-      type: service
-    version: 2.5.0
   espressif/esp_codec_dev:
     component_hash: 4779f31a3ba3f9b38aee1afe6ccb9ba8f6108dc3a6e77d39d7d714e9a215371b
     dependencies:
@@ -113,13 +103,12 @@ dependencies:
       type: service
     version: 9.5.0
 direct_dependencies:
-- espressif/esp_audio_codec
 - espressif/esp_codec_dev
 - espressif/esp_hosted
 - espressif/esp_lvgl_port
 - espressif/esp_wifi_remote
 - idf
 - lvgl/lvgl
-manifest_hash: 6c3f6d0fae3d620484136487910f22b10380f129e564fb75282b13e5d6f93b9a
+manifest_hash: 27bd3632e742a9479e9321d44e278aa64ebd5f663805f0998dcc35098403472b
 target: esp32p4
 version: 2.0.0

@@ -1,4 +1,4 @@
-#include "music_audio.h"
+#include "pet_codec.h"
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "driver/gpio.h"
@@ -11,9 +11,9 @@ i2c_master_bus_handle_t bus;
 i2s_chan_handle_t tx;
 esp_codec_dev_handle_t output;
 bool opened;
-int volume = 45;
+constexpr int volume = 45;
 }
-esp_err_t music_audio_prepare() {
+esp_err_t pet_codec_prepare() {
     if (output) return ESP_OK;
     // P4 原理图：独立音频 I2C0 网络 GPIO7/8，IDF 控制器1；触摸仍为控制器0。
     if (!bus) {
@@ -27,7 +27,7 @@ esp_err_t music_audio_prepare() {
     }
     // ES8389 默认地址0x20是8位地址，IDF probe 使用7位0x10。
     esp_err_t ret = i2c_master_probe(bus, ES8389_CODEC_DEFAULT_ADDR >> 1, 200);
-    if (ret != ESP_OK) { ESP_LOGE("music_audio", "ES8389 未响应：%s", esp_err_to_name(ret)); return ret; }
+    if (ret != ESP_OK) { ESP_LOGE("pet_codec", "ES8389 未响应：%s", esp_err_to_name(ret)); return ret; }
     if (!tx) {
         i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
         channel.dma_desc_num = 8; channel.dma_frame_num = 256; channel.auto_clear = true;
@@ -64,10 +64,10 @@ esp_err_t music_audio_prepare() {
     }
     return ESP_OK;
 }
-esp_err_t music_audio_open(uint32_t rate) {
-    esp_err_t ret = music_audio_prepare();
+esp_err_t pet_codec_open(uint32_t rate) {
+    esp_err_t ret = pet_codec_prepare();
     if (ret != ESP_OK) return ret;
-    music_audio_close();
+    pet_codec_close();
     esp_codec_dev_sample_info_t info = {};
     info.sample_rate = rate; info.bits_per_sample = 16; info.channel = 2;
     ret = esp_codec_dev_open(output, &info);
@@ -75,9 +75,7 @@ esp_err_t music_audio_open(uint32_t rate) {
     if (opened) esp_codec_dev_set_out_vol(output, volume);
     return ret;
 }
-esp_err_t music_audio_write(void *pcm, size_t bytes) {
+esp_err_t pet_codec_write(void *pcm, size_t bytes) {
     return opened ? esp_codec_dev_write(output, pcm, bytes) : ESP_ERR_INVALID_STATE;
 }
-void music_audio_mute(bool value) { if (opened) esp_codec_dev_set_out_mute(output, value); }
-void music_audio_volume(int value) { volume = value; if (opened) esp_codec_dev_set_out_vol(output, value); }
-void music_audio_close() { if (opened) esp_codec_dev_close(output); opened = false; }
+void pet_codec_close() { if (opened) esp_codec_dev_close(output); opened = false; }

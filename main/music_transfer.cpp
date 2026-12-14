@@ -2,7 +2,6 @@
 #include <dirent.h>
 #include <cerrno>
 #include "music_transfer.h"
-#include "music_player.h"
 #include "storage.h"
 #include "wire_protocol.h"
 #include "esp_timer.h"
@@ -126,7 +125,6 @@ const char *manage(const cJSON *root, cJSON *out, const std::string &folder) {
     } else if (type == "file_remove") {
         if (unlink(path.c_str())) return "file_busy";
     } else return "unknown_type";
-    if (folder == "musics") music_player_request(MusicCommand::Scan);
     return nullptr;
 }
 const char *receive(Session &s, const cJSON *root, cJSON *out) {
@@ -186,7 +184,6 @@ const char *receive(Session &s, const cJSON *root, cJSON *out) {
         s.file = nullptr;
         struct stat info;
         if (!flushed || stat(s.destination.c_str(), &info) == 0 || rename(s.temporary.c_str(), s.destination.c_str())) { s.abort(); return "commit_failed"; }
-        if (s.destination.find("/sdcard/musics/") == 0) music_player_request(MusicCommand::Scan);
         s.temporary.clear(); s.abort();
         return nullptr;
     }

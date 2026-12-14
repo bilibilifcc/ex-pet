@@ -10,7 +10,7 @@
 #include "battery.h"
 #include "clock_service.h"
 #include "clock_assets.h"
-#include "music_player.h"
+#include "pet_playback.h"
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -71,9 +71,8 @@ extern "C" void app_main(void) {
         ready ? regular : nullptr, ready ? regular_size : 0};
     clock.nixie = nixie_assets;
     clock.random_value = esp_random;
-    app_ui_create(lv_screen_active(), ready, {network_request_scan, network_request_connect}, clock,
-        {music_player_request, music_player_snapshot, music_player_spectrum, music_player_set_spectrum_visible},
-        {display_power_snapshot, display_power_configure}, {battery_snapshot, battery_configure}, {music_player_request_power, music_player_power_snapshot});
+    app_ui_create(lv_screen_active(), ready, {network_request_scan, network_request_connect}, clock, storage_local_ready,
+        {display_power_snapshot, display_power_configure}, {battery_snapshot, battery_configure}, {pet_playback_request_power, pet_playback_power_snapshot});
     lvgl_port_unlock();
     esp_err_t display_power = display_power_start(GPIO_NUM_30, app_manager_set_display_active);
     if (display_power != ESP_OK) ESP_LOGW("lyrics", "亮度控制未启动：%s", esp_err_to_name(display_power));
@@ -83,8 +82,8 @@ extern "C" void app_main(void) {
         unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
     esp_err_t battery = battery_start();
     if (battery != ESP_OK) ESP_LOGW("lyrics", "电量任务未启动：%s", esp_err_to_name(battery));
-    esp_err_t music = music_player_start();
-    if (music != ESP_OK) ESP_LOGE("lyrics", "音乐任务启动失败：%s", esp_err_to_name(music));
+    esp_err_t playback = pet_playback_start();
+    if (playback != ESP_OK) ESP_LOGE("lyrics", "语音任务启动失败：%s", esp_err_to_name(playback));
     ESP_ERROR_CHECK(transport_start(ready));
     esp_err_t clock_result = clock_service_start(network_ready);
     if (clock_result != ESP_OK) ESP_LOGW("lyrics", "时钟服务未启动：%s", esp_err_to_name(clock_result));

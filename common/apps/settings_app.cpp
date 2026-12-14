@@ -37,7 +37,7 @@ bool style_saving;
 const lv_font_t *small, *body;
 bool localized;
 AppWifiActions actions;
-MusicActions music_actions;
+bool (*storage_ready)();
 DisplayPowerActions display_actions;
 BatteryActions battery_actions;
 SystemPowerActions power_actions;
@@ -157,16 +157,15 @@ void scan(lv_event_t *) {
 }
 
 void storage_status(lv_timer_t *) {
-    if (!storage_note || !music_actions.snapshot || lv_screen_active() != settings_screen || section != Section::Storage) return;
-    MusicSnapshot snapshot;
-    if (!music_actions.snapshot(snapshot)) return;
-    lv_label_set_text(storage_note, snapshot.storage_ready ? tr("已就绪", "Ready") : tr("内存卡不可用", "SD unavailable"));
+    if (!storage_note || lv_screen_active() != settings_screen || section != Section::Storage) return;
+    const bool ready = storage_ready && storage_ready();
+    lv_label_set_text(storage_note, ready ? tr("已就绪", "Ready") : tr("内存卡不可用", "SD unavailable"));
     lv_label_set_text(file_ip, wifi.connected ? wifi.ip.c_str() : "--");
     auto code = file_access::code();
     lv_label_set_text(file_code, code ? std::to_string(code).c_str() : "--");
     lv_label_set_text(lv_obj_get_child(file_toggle, 0), code ? tr("关闭远程管理", "Disable access") :
                       tr("开启远程管理（10 分钟）", "Enable for 10 minutes"));
-    enable(file_toggle, code || (snapshot.storage_ready && wifi.connected));
+    enable(file_toggle, code || (ready && wifi.connected));
 }
 void toggle_file_access(lv_event_t *) {
     file_access::toggle();
@@ -488,7 +487,7 @@ void connect_selected(lv_event_t *) {
 
 lv_obj_t *settings_app_create(const AppServices &services) {
     if (settings_screen) return settings_screen;
-    music_actions = services.music;
+    storage_ready = services.storage_ready;
     display_actions = services.display;
     battery_actions = services.battery;
     power_actions = services.power;

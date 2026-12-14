@@ -1,6 +1,5 @@
 #pragma once
 #include "clock_ui.h"
-#include "music_state.h"
 #include "display_power_state.h"
 #include "battery_state.h"
 #include "system_power_state.h"
@@ -31,7 +30,7 @@ struct AppServices {
     bool lyrics_ready = false;
     AppWifiActions wifi;
     ClockUiConfig clock;
-    MusicActions music;
+    bool (*storage_ready)() = nullptr;
     DisplayPowerActions display;
     BatteryActions battery;
     SystemPowerActions power;

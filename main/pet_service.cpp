@@ -1,6 +1,6 @@
 #include "pet_service.h"
 #include "pet_ui.h"
-#include "music_player.h"
+#include "pet_playback.h"
 #include "storage.h"
 #include "wire_protocol.h"
 #include "esp_lvgl_port.h"
@@ -66,11 +66,11 @@ const char *receive(Session &s,const cJSON *r) {
     if(!strcmp(t,"pet_text")) {
         size_t emotion;
         if (!cJSON_IsString(item(r,"text")) || strlen(str(r,"text"))>8192 || !number(r,"emotion",emotion,6)) return "invalid_text";
-        if(!music_player_request(MusicCommand::Stop)) return "audio_busy";
+        if(!pet_playback_stop()) return "audio_busy";
         if(!lvgl_port_lock(1000)) return "ui_busy";
         pet_ui_apply(str(r,"text"),emotion); lvgl_port_unlock(); return nullptr;
     }
-    if(!strcmp(t,"pet_stop")) { s.abort(); return music_player_request(MusicCommand::Stop) ? nullptr : "audio_busy"; }
+    if(!strcmp(t,"pet_stop")) { s.abort(); return pet_playback_stop() ? nullptr : "audio_busy"; }
     if(!strcmp(t,"pet_abort")) { s.abort(); return nullptr; }
     if(!strcmp(t,"pet_stream_begin")) {
         s.abort(); size_t crc, bytes, id;
@@ -78,7 +78,7 @@ const char *receive(Session &s,const cJSON *r) {
             !number(r,"crc",crc,UINT32_MAX) || !number(r,"stream",id,UINT32_MAX) || !id) return "invalid_audio";
         s.crc=crc; s.stream=pet_audio::Stream::create(uint32_t(id),bytes);
         if(!s.stream) return "no_memory";
-        if(!music_player_stream(s.stream)) { s.abort(); return "audio_busy"; }
+        if(!pet_playback_stream(s.stream)) { s.abort(); return "audio_busy"; }
         return nullptr;
     }
     if(!strcmp(t,"pet_stream_commit")) {

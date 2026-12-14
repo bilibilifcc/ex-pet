@@ -4,8 +4,7 @@
 #include "lyrics_ui.h"
 #include "storage.h"
 #include "music_transfer.h"
-#include "music_player.h"
-#include "music_ui.h"
+#include "pet_playback.h"
 #include "esp_http_server.h"
 #include <new>
 #include "esp_lvgl_port.h"
@@ -221,21 +220,16 @@ static esp_err_t websocket(httpd_req_t *req) {
 static esp_err_t health(httpd_req_t *req) {
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    MusicSpectrumSnapshot spectrum;
-    music_player_spectrum(spectrum);
-    const auto ui = music_ui_timing();
     char status[768];
     snprintf(status, sizeof(status),
         "{\"service\":\"LyricsP4\",\"transport\":\"websocket\",\"fonts_ready\":%s,"
-        "\"uptime_ms\":%lld,\"reset_reason\":%d,\"psram_free\":%u,\"internal_free\":%u,\"internal_largest\":%u,\"dma_free\":%u,\"music_stack_free\":%u,\"fft_analyses\":%u,\"fft_us\":%u,\"fft_max_us\":%u,\"spectrum_tick_ms\":%u,\"spectrum_max_gap_ms\":%u}",
+        "\"uptime_ms\":%lld,\"reset_reason\":%d,\"psram_free\":%u,\"internal_free\":%u,\"internal_largest\":%u,\"dma_free\":%u,\"pet_stack_free\":%u}",
         ready ? "true" : "false", (long long)(esp_timer_get_time() / 1000), int(esp_reset_reason()),
         unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
         unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
         unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
         unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)),
-        unsigned(music_player_stack_free()), unsigned(spectrum.analyses),
-        unsigned(spectrum.analysis_us), unsigned(spectrum.analysis_max_us),
-        unsigned(ui.spectrum_tick_ms), unsigned(ui.spectrum_max_gap_ms));
+        unsigned(pet_playback_stack_free()));
     return httpd_resp_sendstr(req, status);
 }
 static void watchdog(void *) {
