@@ -1,11 +1,17 @@
 #pragma once
 #include "app_theme.h"
 
-// 首页、设置和实时歌词使用的灰阶主题；音乐和时钟继续使用 app_theme。
+#include "device_palette.h"
+
 namespace monochrome {
-constexpr uint32_t background = 0x090909, panel = 0x181818, accent = 0xF2F2F2;
-constexpr uint32_t foreground = 0xEAEAEA, muted = 0x909090, border = 0x333333;
-constexpr uint32_t control = 0x272727, selected = 0x353535;
+using device_palette::background;
+using device_palette::panel;
+using device_palette::accent;
+using device_palette::foreground;
+using device_palette::muted;
+using device_palette::border;
+using device_palette::control;
+using device_palette::selected;
 
 inline lv_obj_t *text(lv_obj_t *parent, const char *value, int x, int y, int width,
                       const lv_font_t *font, uint32_t color = foreground) {

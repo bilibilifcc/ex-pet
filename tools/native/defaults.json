@@ -21,6 +21,7 @@
   "window_level": "top",
   "fullscreen_behavior": "hide",
   "lock_bottom_right": true,
+  "follow_device_palette": true,
   "theme_mode": "system",
   "accent_color": "berry",
   "debug_enabled": false,

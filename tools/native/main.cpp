@@ -1,4 +1,5 @@
 #include "character.h"
+#include "device_palette.h"
 #include "service.h"
 #include <QtWidgets>
 #include <QLocalServer>
@@ -303,7 +304,7 @@ class Assistant : public QWidget {
         send("set", {{"name", name}, {"value", v}});
         if (name == "character_height" || name == "lock_bottom_right")
             character(false);
-        if (name == "theme_mode" || name == "accent_color")
+        if (name == "follow_device_palette" || name == "theme_mode" || name == "accent_color")
             theme();
         if (name == "window_level" || name == "fullscreen_behavior")
             refreshPet();
@@ -319,24 +320,36 @@ class Assistant : public QWidget {
         QString ink = dark ? "#f6edf4" : "#332936", bg = dark ? "#1b1921" : "#f8f5f7",
                 card = dark ? "#292631" : "#ffffff", edge = dark ? "#413b4b" : "#e7dfe6",
                 muted = dark ? "#c5b8c9" : "#746876";
+        QString currentInk = dark ? "#efbddc" : accent, contrast = "#ffffff", control = card;
+        if (cfg["follow_device_palette"].toBool(true)) {
+            auto rgb = [](uint32_t color) { return QColor::fromRgb(color).name(); };
+            bg = rgb(device_palette::background);
+            card = rgb(device_palette::panel);
+            edge = rgb(device_palette::border);
+            ink = rgb(device_palette::foreground);
+            muted = rgb(device_palette::muted);
+            control = rgb(device_palette::control);
+            currentInk = accent = rgb(device_palette::accent);
+            contrast = bg;
+        }
         qApp->setStyleSheet(QString(R"(
         QWidget{color:%1;font:10pt "Microsoft YaHei UI";}
         QWidget#home,QDialog,QMenu{background:%2;}
         QDialog#chat{background:transparent;}
         QFrame#chatPanel{background:%2;border:1px solid %4;border-radius:14px;}
         QPushButton#chatClose{background:transparent;border:0;color:%5;font-size:16pt;padding:0;}
-        QPushButton#chatClose:hover{background:%6;color:white;}
+        QPushButton#chatClose:hover{background:%6;color:%8;}
         QLabel#sprite{background:transparent;}
         QFrame#card,QLineEdit,QSpinBox,QDoubleSpinBox,QTextEdit,QPlainTextEdit,QListWidget,QComboBox,QScrollArea{background:%3;border:1px solid %4;border-radius:10px;padding:8px;}
         QLineEdit:focus,QTextEdit:focus{border-color:%6;}
-        QPushButton,QToolButton{border:1px solid %4;border-radius:9px;padding:8px 13px;background:%3;}
+        QPushButton,QToolButton{border:1px solid %4;border-radius:9px;padding:8px 13px;background:%9;}
         QPushButton:hover,QToolButton:hover{border-color:%6;}
-        QPushButton#primary,QListWidget::item:selected,QMenu::item:selected{background:%6;color:white;border-color:%6;}
+        QPushButton#primary,QListWidget::item:selected,QMenu::item:selected{background:%6;color:%8;border-color:%6;}
         QPushButton:disabled{color:%5;} QLabel#title{font-size:14pt;font-weight:600;}
         QLabel#song{font-size:17pt;font-weight:600;} QLabel#muted{color:%5;}
         QLabel#current{font-size:15pt;font-weight:600;color:%7;}
         QTabWidget::pane{border:0;background:%2;} QTabBar::tab{background:%3;color:%1;border-radius:7px;padding:9px 16px;margin:0 5px 8px 0;}
-        QTabBar::tab:selected{background:%6;color:white;} QComboBox QAbstractItemView{background:%3;color:%1;selection-background-color:%6;selection-color:white;}
+        QTabBar::tab:selected{background:%6;color:%8;} QComboBox QAbstractItemView{background:%3;color:%1;selection-background-color:%6;selection-color:%8;}
         QProgressBar{background:%4;border:0;border-radius:2px;}
         QProgressBar::chunk{background:%6;border-radius:2px;}
         QScrollArea{padding:0;} QScrollArea QWidget#rows{background:%3;}
@@ -344,7 +357,7 @@ class Assistant : public QWidget {
         QScrollBar:vertical{width:8px;background:transparent;} QScrollBar::handle:vertical{background:%5;min-height:24px;border-radius:4px;}
         QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}
         )")
-                                .arg(ink, bg, card, edge, muted, accent, dark ? "#efbddc" : accent));
+                                .arg(ink, bg, card, edge, muted, accent, currentInk, contrast, control));
     }
     void mainUi() {
         setWindowTitle(petName + " · EX桌宠");
@@ -580,8 +593,11 @@ class Assistant : public QWidget {
             choice("窗口层级", "window_level", {{"置顶", "top"}, {"普通", "normal"}, {"置底", "bottom"}});
             choice("遇到全屏窗口", "fullscreen_behavior",
                    {{"隐藏", "hide"}, {"置底", "bottom"}, {"保持", "none"}});
-            choice("主题", "theme_mode", {{"跟随系统", "system"}, {"浅色", "light"}, {"深色", "dark"}});
-            choice("强调色", "accent_color", {{"莓果", "berry"}, {"雾蓝", "blue"}, {"松绿", "green"}});
+            toggle("使用屏幕配色", "follow_device_palette");
+            if (!cfg["follow_device_palette"].toBool(true)) {
+                choice("主题", "theme_mode", {{"跟随系统", "system"}, {"浅色", "light"}, {"深色", "dark"}});
+                choice("强调色", "accent_color", {{"莓果", "berry"}, {"雾蓝", "blue"}, {"松绿", "green"}});
+            }
             break;
         case 2: {
             edit("称呼", "user_name");
@@ -688,7 +704,7 @@ class Assistant : public QWidget {
             add("桌宠与语音",
                 QString("<h2>") + petName.toHtmlEscaped() + R"(</h2><p>在对话设置填入 API Key。点击桌宠展开对话，关闭锁定右下角后可拖动角色。右键打开菜单。</p><p>主动搭话不会打开窗口。允许屏幕截图后，主动搭话会把当前屏幕图像发给已配置的视觉模型。关闭该选项即停止发送。免打扰开始和结束相同时不限制时段。</p><p>本机 CPU 生成日语音频。填有设备地址时向歌词屏发送台词和语音，清空地址后使用电脑扬声器。设备音量由屏幕控制，单句最长 40 秒。</p>)");
             add("Wi-Fi 文件",
-                R"(<h2>管理内存卡</h2><p>打开屏幕设置 → 文件管理，开启 10 分钟远程管理。在电脑的 Wi-Fi 文件窗口输入六位连接码，刷新目录。仅在可信局域网操作，传输未加密。</p><p>支持上传、下载、改名和删除。音乐可携带同名歌词，QRC 自动转换。不能覆盖同名文件，播放中的文件请先停止播放。操作其他文件时可以继续听歌。</p><p>请先备份原资源，替换字体或立绘后重启屏幕。USB 仅保留调试和烧录。缺少启动字体时使用读卡器恢复。</p>)");
+                R"(<h2>管理内存卡</h2><p>打开屏幕设置 → 文件管理，开启 10 分钟远程管理。在电脑的 Wi-Fi 文件窗口输入六位连接码，刷新目录。仅在可信局域网操作，传输未加密。</p><p>支持上传、下载、改名和删除。不能覆盖同名文件。旧版音乐目录仍可管理，屏幕已移除本地播放器。</p><p>请先备份原资源，替换字体或立绘后重启屏幕。USB 仅保留调试和烧录。缺少启动字体时使用读卡器恢复。</p>)");
             add("版本记录",
                 R"(<h2>1.0.0　首个发布版本</h2><ul><li>C++ Qt 桌面界面，统一托盘、桌宠和歌词同步。</li><li>分层设置、即时保存和外接电源常亮。</li><li>低内存 CPU 语音与设备流式播放。</li><li>主动搭话保持原有窗口状态。</li><li>Wi-Fi 文件管理取代 USB 大容量存储。</li></ul>)");
         }
@@ -772,10 +788,10 @@ class Assistant : public QWidget {
             auto bar = new QHBoxLayout;
             box->addLayout(bar);
             folder = new QComboBox;
-            folder->addItem("音乐与歌词", "musics");
             folder->addItem("桌宠", "pet");
             folder->addItem("字体", "fonts");
             folder->addItem("时钟", "clocks/nixie");
+            folder->addItem("旧版音乐与歌词", "musics");
             bar->addWidget(folder, 1);
             pin = new QLineEdit;
             pin->setEchoMode(QLineEdit::Password);
@@ -1050,6 +1066,11 @@ class Assistant : public QWidget {
             out.write(QJsonDocument(m).toJson(QJsonDocument::Compact) + "\n");
             if (event == "synthesized")
                 testVoice();
+            else if (event == "error")
+                QTimer::singleShot(0, this, [this] {
+                    shutdown();
+                    QCoreApplication::exit(1);
+                });
         }
     }
 
@@ -1112,6 +1133,17 @@ class Assistant : public QWidget {
         options[1]->click();
         if (cfg["character_height"].toInt() != 220)
             qFatal("setting not applied");
+        const bool follow = cfg["follow_device_palette"].toBool(true);
+        cfg["follow_device_palette"] = true;
+        theme();
+        if (!qApp->styleSheet().contains(QColor::fromRgb(device_palette::background).name()))
+            qFatal("screen palette missing");
+        cfg["follow_device_palette"] = false;
+        theme();
+        if (qApp->styleSheet().contains(QColor::fromRgb(device_palette::background).name()))
+            qFatal("custom palette missing");
+        cfg["follow_device_palette"] = follow;
+        theme();
         showHelp();
         showFiles();
         QTimer::singleShot(1300, this, [this] {

@@ -17,7 +17,7 @@ constexpr int dot_value = 10;
 enum class WorldlinePhase { Clock, Scrambling, Holding };
 WorldlinePhase worldline_phase = WorldlinePhase::Clock;
 uint32_t worldline_started, worldline_hold_started, last_random_frame;
-const lv_font_t *small_font, *body_font, *number_font, *seconds_font;
+const lv_font_t *body_font, *number_font, *seconds_font;
 bool localized;
 ClockUiConfig source;
 ClockStyle selected;
@@ -51,7 +51,6 @@ lv_obj_t *shape(int x, int y, int width, int height, uint32_t color, int radius)
 }
 
 void build_minimal() {
-    label("TICK / CLOCK", 48, 32, 650, small_font, muted);
     time_label = label("--:--", 68, 118, 780, number_font);
     seconds_label = label("--", 788, 252, 130, seconds_font, accent);
     shape(934, 144, 1, 164, 0x294048, 0);
@@ -66,7 +65,6 @@ void render_minimal(const tm &local, bool ready) {
 }
 
 void build_digital() {
-    label("TICK / DIGITAL", 48, 32, 650, small_font, muted);
     const int x[] = {290, 458, 682, 850};
     // a,b,c,d,e,f,g：两条竖段间的空隙防止相邻笔画粘连。
     const int geometry[7][4] = {{17,0,106,14},{126,17,14,94},{126,127,14,94},
@@ -242,9 +240,7 @@ void clock_ui_set_style(ClockStyle style) {
 
 void clock_ui_create(const ClockUiConfig &config) {
     source = config;
-    small_font = lyrics_ui_small_font();
-    localized = small_font != nullptr;
-    if (!small_font) small_font = LV_FONT_DEFAULT;
+    localized = lyrics_ui_small_font() != nullptr;
     body_font = lyrics_ui_body_font();
     if (!body_font) body_font = LV_FONT_DEFAULT;
     number_font = source.font_data ? lv_tiny_ttf_create_data(source.font_data, source.font_size, 200) : nullptr;
