@@ -1,4 +1,7 @@
 #include "pet_service.h"
+#include "bulk_wire.h"
+#include <memory>
+#include <string>
 #include "pet_ui.h"
 #include "pet_playback.h"
 #include "storage.h"
@@ -15,10 +18,40 @@
 namespace {
 int active_fd = -1;
 httpd_handle_t service_server;
-uint8_t *sprites;
-lv_image_dsc_t images[7];
+constexpr size_t frame_bytes = 320 * 480 * 4;
+struct Portraits {
+    uint8_t *pixels = nullptr;
+    lv_image_dsc_t images[7]{};
+    size_t size = 0, received = 0;
+    uint32_t crc = 0;
+    std::string id, name;
+    ~Portraits() { heap_caps_free(pixels); }
+    bool allocate(size_t bytes, const char *map) {
+        size = bytes;
+        pixels = static_cast<uint8_t *>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!pixels) return false;
+        for (int i = 0; i < 7; ++i) {
+            auto &d = images[i];
+            d.header.magic = LV_IMAGE_HEADER_MAGIC;
+            d.header.cf = LV_COLOR_FORMAT_ARGB8888;
+            d.header.w = 320; d.header.h = 480; d.header.stride = 320 * 4;
+            d.data_size = frame_bytes;
+            d.data = pixels + size_t(map[i] - '0') * frame_bytes;
+        }
+        return true;
+    }
+};
+std::unique_ptr<Portraits> current;
+bool activate(std::unique_ptr<Portraits> &next) {
+    if (!lvgl_port_lock(1000)) return false;
+    pet_ui_set_images(next->images, next->name.c_str());
+    current = std::move(next);
+    lvgl_port_unlock();
+    return true;
+}
 struct Session {
     int fd;
+    std::unique_ptr<Portraits> staged;
     lyrics_wire::Decoder decoder;
     pet_audio::Stream *stream = nullptr;
     uint32_t crc = 0;
@@ -41,28 +74,48 @@ bool number(const cJSON *r,const char *k,size_t &out,size_t max) {
     if (!cJSON_IsNumber(v) || !std::isfinite(v->valuedouble) || v->valuedouble<0 || v->valuedouble>max || floor(v->valuedouble)!=v->valuedouble) return false;
     out=size_t(v->valuedouble); return true;
 }
-void load_assets() {
-    if (sprites || !storage_acquire()) return;
-    FILE *f=fopen("/sdcard/pet/yueshefei.bin","rb");
-    constexpr size_t bytes=7*320*480*4;
+bool load_assets() {
+    if (current && current->id == "builtin") return true;
+    if (!storage_acquire()) return false;
+    auto next = std::make_unique<Portraits>();
+    FILE *f = fopen("/sdcard/pet/yueshefei.bin", "rb");
+    constexpr size_t bytes = 7 * frame_bytes;
     uint8_t h[12];
-    bool ok=f && fread(h,1,12,f)==12 && !memcmp(h,"PET1",4) && lyrics_wire::read32(h+4)==bytes;
-    if (ok) sprites=static_cast<uint8_t *>(heap_caps_malloc(bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
-    ok=ok && sprites && fread(sprites,1,bytes,f)==bytes && fgetc(f)==EOF && !ferror(f) && lyrics_wire::crc32(sprites,bytes)==lyrics_wire::read32(h+8);
-    if(f) fclose(f);
+    bool ok = f && fread(h,1,12,f)==12 && !memcmp(h,"PET1",4) && lyrics_wire::read32(h+4)==bytes;
+    ok = ok && next->allocate(bytes, "0123456") && fread(next->pixels,1,bytes,f)==bytes &&
+         fgetc(f)==EOF && !ferror(f) && lyrics_wire::crc32(next->pixels,bytes)==lyrics_wire::read32(h+8);
+    if (f) fclose(f);
     storage_release();
-    if (!ok) { heap_caps_free(sprites); sprites=nullptr; return; }
-    for(int i=0;i<7;++i) {
-        auto &d=images[i]; d.header.magic=LV_IMAGE_HEADER_MAGIC; d.header.cf=LV_COLOR_FORMAT_ARGB8888;
-        d.header.w=320; d.header.h=480; d.header.stride=320*4;
-        d.data_size=320*480*4; d.data=sprites+i*d.data_size;
-    }
-    if(lvgl_port_lock(1000)) { pet_ui_set_images(images); lvgl_port_unlock(); }
-    else { heap_caps_free(sprites); sprites=nullptr; }
+    next->name = "月社妃";
+    next->id = "builtin";
+    return ok && activate(next);
+}
+const char *begin_card(Session &s, const cJSON *r) {
+    s.staged.reset();
+    const char *name = str(r,"name"), *id = str(r,"id"), *map = str(r,"map");
+    size_t bytes, crc;
+    if (!*name || strlen(name)>60 || strlen(id)!=64 || strlen(map)!=7 ||
+        !number(r,"bytes",bytes,7*frame_bytes) || !bytes || bytes%frame_bytes ||
+        !number(r,"crc",crc,UINT32_MAX)) return "invalid_card";
+    for (int i=0; i<7; ++i)
+        if (map[i]<'0' || size_t(map[i]-'0')>=bytes/frame_bytes) return "invalid_card_map";
+    auto next = std::make_unique<Portraits>();
+    if (!next->allocate(bytes,map)) return "no_memory";
+    next->name=name; next->id=id; next->crc=crc;
+    s.staged=std::move(next);
+    return nullptr;
 }
 const char *receive(Session &s,const cJSON *r) {
     const char *t=str(r,"type");
-    if(!strcmp(t,"hello")) { load_assets(); return nullptr; }
+    if(!strcmp(t,"hello")) { if (!current) load_assets(); return nullptr; }
+    if(!strcmp(t,"pet_card_default")) return load_assets() ? nullptr : "builtin_unavailable";
+    if(!strcmp(t,"pet_card_begin")) return begin_card(s,r);
+    if(!strcmp(t,"pet_card_commit")) {
+        if (!s.staged || s.staged->received != s.staged->size ||
+            lyrics_wire::crc32(s.staged->pixels,s.staged->size) != s.staged->crc)
+            return "invalid_card_crc";
+        return activate(s.staged) ? nullptr : "ui_busy";
+    }
     if(!strcmp(t,"pet_text")) {
         size_t emotion;
         if (!cJSON_IsString(item(r,"text")) || strlen(str(r,"text"))>8192 || !number(r,"emotion",emotion,6)) return "invalid_text";
@@ -106,10 +159,16 @@ void send_ack(httpd_req_t *req, const Session &s, const char *error, bool binary
     cJSON_AddBoolToObject(ack,"ok",!error);
     cJSON_AddStringToObject(ack,"error",error?error:"");
     cJSON_AddStringToObject(ack,"pet_capability","pet_pcm24_stream_v2");
-    cJSON_AddBoolToObject(ack,"assets_ready",sprites!=nullptr);
-    if (!binary) {
+    cJSON_AddBoolToObject(ack,"assets_ready",current!=nullptr);
+    if (!binary && !s.staged) {
         AudioVolume volume;
         if (pet_volume_snapshot(volume)) cJSON_AddNumberToObject(ack, "speaker_volume", volume.percent);
+    }
+    cJSON_AddStringToObject(ack,"card_protocol","PET1_BLK1");
+    cJSON_AddStringToObject(ack,"card_id",current ? current->id.c_str() : "");
+    if (s.staged) {
+        cJSON_AddStringToObject(ack,"service","LyricsP4");
+        cJSON_AddNumberToObject(ack,"offset",s.staged->received);
     }
     cJSON_AddNumberToObject(ack,"chunk_bytes",pet_audio::chunk_bytes);
     cJSON_AddNumberToObject(ack,"window_chunks",pet_audio::window_chunks);
@@ -150,9 +209,20 @@ esp_err_t handler(httpd_req_t *req) {
     auto *s=static_cast<Session *>(req->sess_ctx); if(!s || s->fd!=active_fd) return ESP_FAIL;
     httpd_ws_frame_t packet={}; auto ret=httpd_ws_recv_frame(req,&packet,0);
     if(ret!=ESP_OK) return ret;
-    if(packet.type!=HTTPD_WS_TYPE_BINARY || packet.len>24*1024 || !packet.len) return ESP_ERR_INVALID_SIZE;
+    if(packet.type!=HTTPD_WS_TYPE_BINARY || packet.len>bulk_wire::chunk+bulk_wire::header || !packet.len) return ESP_ERR_INVALID_SIZE;
     std::vector<uint8_t> data(packet.len); packet.payload=data.data();
     ret=httpd_ws_recv_frame(req,&packet,packet.len); if(ret!=ESP_OK) return ret;
+    if (bulk_wire::matches(data.data(),data.size())) {
+        bulk_wire::Block block{};
+        if (!bulk_wire::parse(data.data(),data.size(),block) || !s->staged) return ESP_ERR_INVALID_ARG;
+        auto &card = *s->staged;
+        if (block.total != card.size || block.offset != card.received || !block.size)
+            return ESP_ERR_INVALID_SIZE;
+        memcpy(card.pixels+card.received, block.data, block.size);
+        card.received += block.size;
+        send_ack(req,*s,nullptr,false,block.seq);
+        return ESP_OK;
+    }
     if(data.size()>=4 && !memcmp(data.data(),"PAV2",4)) {
         const char *error=audio_frame(*s,data.data(),data.size());
         const bool final=s->stream && s->stream->received.load()==s->stream->total;

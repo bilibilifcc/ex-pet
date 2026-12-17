@@ -1,4 +1,4 @@
-#include "character.h"
+#include "cards.h"
 #include "service.h"
 #include "conversation.h"
 #include "media.h"
@@ -80,8 +80,9 @@ void run(QSqlQuery &q) {
         throw q.lastError().text();
 }
 } // namespace
-Service::Service(QString path, bool test, Notify callback) : root(path), testing(test), notify(callback) {
-    voiceRoot = root + "/voice";
+Service::Service(QString path, bool test, Notify callback, QString selected) : root(path), testing(test), notify(callback) {
+    characterRoot = selected.isEmpty() ? root : selected;
+    voiceRoot = cards::voiceDir(root, characterRoot);
     files.setMaxThreadCount(1);
     pet.setMaxThreadCount(1);
 }
@@ -163,7 +164,9 @@ void Service::init() {
         if (!QStringList{"hide", "bottom", "none"}.contains(cfg["fullscreen_behavior"].toString()))
             cfg["fullscreen_behavior"] = "hide";
         db = QSqlDatabase::addDatabase("QSQLITE", "conversation");
-        db.setDatabaseName(profile + "/conversation.sqlite3");
+        const QString dbName = root == characterRoot ? "conversation.sqlite3" :
+            "conversation-" + QDir(characterRoot).dirName() + ".sqlite3";
+        db.setDatabaseName(profile + "/" + dbName);
         if (!db.open())
             throw db.lastError().text();
         for (QString sql : {"CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, role "
@@ -174,17 +177,14 @@ void Service::init() {
             if (q.lastError().isValid())
                 throw q.lastError().text();
         }
-        auto raw = QString::fromUtf8(bytes(":/builtin/resources/CHARACTER_CARD.md")).trimmed();
-        if (raw.isEmpty())
-            raw = prompts["fallback"].toString();
-        for (auto line : raw.split('\n'))
-            if (!line.trimmed().startsWith('>') && !line.contains("待补充"))
-                card += line.remove('\r') + "\n";
+        card = cards::description(root,characterRoot);
+        if (card.isEmpty()) card = prompts["fallback"].toString();
+        card += '\n';
         schedule();
         QProcess cpu;
         cpu.setCreateProcessArgumentsModifier(
             [](QProcess::CreateProcessArguments *a) { a->flags |= CREATE_NO_WINDOW; });
-        voiceAvailable = QFileInfo(root+"/bin/voice.exe").isFile() &&
+        voiceAvailable = !voiceRoot.isEmpty() && QFileInfo(root+"/bin/voice.exe").isFile() &&
                          QFileInfo(root+"/bin/frontend.exe").isFile();
         for (auto file : {"/model.bin", "/index.txt", "/vocab.txt", "/dict/sys.dic"})
             voiceAvailable &= QFileInfo(voiceRoot + file).isFile();
@@ -242,7 +242,7 @@ void Service::chat(QString text, bool active, QString image) {
         throw QString("请在对话设置中填写 API Key");
     schedule();
     auto now = QDateTime::currentDateTime();
-    auto messages = conversation::compose(db, cfg, prompts, builtinName, card,
+    auto messages = conversation::compose(db, cfg, prompts, root == characterRoot ? cards::builtinName : characterName(characterRoot), card,
                                           text, active, image, now);
     if (!active)
         append("user", text);
@@ -342,7 +342,8 @@ void Service::output(QString action, Json data, QByteArray pcm) {
         try {
             if (abort())
                 return;
-            petOutput(url, action, data, pcm, abort);
+            petOutput(url, action, data, pcm, abort, characterRoot == root ? "builtin" : characterRoot);
+            if (action == "syncCard" && !abort()) report("notice", {{"message", "屏幕角色已同步"}});
             if (action == "audio")
                 report("notice", {{"message", "设备已接收语音"}});
         } catch (QString e) {
@@ -542,6 +543,8 @@ void Service::dispatch(Json req) {
             cfg = next;
             if (name.startsWith("active_"))
                 schedule();
+        } else if (cmd == "syncCard") {
+            output("syncCard");
         } else if (cmd == "tick") {
             auto now = QDateTime::currentDateTime();
             if (!cfg["active_enabled"].toBool() || pending || now < due || key().isEmpty())

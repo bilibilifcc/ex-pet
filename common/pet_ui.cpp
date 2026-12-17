@@ -1,16 +1,27 @@
 #include "pet_ui.h"
+#include "src/misc/cache/instance/lv_image_cache.h"
+#include <string>
 #include "monochrome_theme.h"
 #include "lyrics_ui.h"
 namespace {
 lv_obj_t *screen, *character, *caption_area, *caption;
 const lv_image_dsc_t *sprites;
 unsigned current_emotion;
-bool has_message;
+lv_obj_t *name_label;
+std::string pet_name = "月社妃";
 }
-void pet_ui_set_images(const lv_image_dsc_t *images) {
+void pet_ui_set_images(const lv_image_dsc_t *images, const char *name) {
+    auto *previous = sprites;
     sprites = images;
-    if (character && sprites) lv_image_set_src(character, &sprites[current_emotion]);
-    if (caption && sprites && !has_message) lv_label_set_text(caption, "我在这里，等你说话。");
+    pet_name = name;
+    current_emotion = 0;
+    if (character) lv_image_set_src(character, sprites);
+    if (previous) for (int i = 0; i < 7; ++i) lv_image_cache_drop(previous + i);
+    if (name_label) lv_label_set_text(name_label, pet_name.c_str());
+    if (caption) {
+        lv_obj_scroll_to_y(caption_area, 0, LV_ANIM_OFF);
+        lv_label_set_text(caption, "我在这里，等你说话。");
+    }
 }
 lv_obj_t *pet_ui_create() {
     if (screen) return screen;
@@ -21,7 +32,7 @@ lv_obj_t *pet_ui_create() {
     lv_obj_align(character, LV_ALIGN_CENTER, -w / 5, 0);
     if (sprites) lv_image_set_src(character, &sprites[current_emotion]);
     auto *panel = monochrome::card(screen, w / 2, h / 4, w / 2 - 40, h / 2);
-    monochrome::text(panel, "月社妃", 24, 24, w / 2 - 90, font, monochrome::accent);
+    name_label = monochrome::text(panel, pet_name.c_str(), 24, 24, w / 2 - 90, font, monochrome::accent);
     caption_area = lv_obj_create(panel);
     lv_obj_remove_style_all(caption_area);
     lv_obj_set_pos(caption_area, 24, 82);
@@ -38,7 +49,6 @@ lv_obj_t *pet_ui_create() {
     return screen;
 }
 void pet_ui_apply(const char *text, unsigned emotion) {
-    has_message = true;
     current_emotion = emotion < 7 ? emotion : 0;
     pet_ui_create();
     lv_obj_scroll_to_y(caption_area, 0, LV_ANIM_OFF);

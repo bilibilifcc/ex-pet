@@ -21,5 +21,5 @@ class Link {
     Json request(QString kind, Json data = {}, QByteArray *download = nullptr);
     void sendBlocks(const QByteArray &data, int start, int total);
 };
-void petOutput(QString address, QString action, Json data, QByteArray pcm, Stop stop);
+void petOutput(QString address, QString action, Json data, QByteArray pcm, Stop stop, QString card = {});
 Json manage(QString address, Json request, Stop stop, Notify notify);

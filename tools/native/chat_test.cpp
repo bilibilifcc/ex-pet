@@ -36,7 +36,7 @@ int main(int argc, char **argv) {
                 messages.at(0).toObject()["role"] != "system" || obj["tools"].toArray().isEmpty())
                 qFatal("invalid chat request");
             auto prompt = messages.at(0).toObject()["content"].toString();
-            if (!prompt.contains("虚构角色月社妃") || !prompt.contains("つきやしろ") || prompt.contains("TestPet"))
+            if (!prompt.contains("虚构角色TestPet") || prompt.contains("月社妃"))
                 qFatal("character settings ignored");
             ++requests;
             if (requests == 3 && (messages.size() != 4 || !messages.last().toObject()["content"].isString()))
@@ -53,7 +53,7 @@ int main(int argc, char **argv) {
         });
     });
     auto base = QString("http://127.0.0.1:%1").arg(mock.serverPort());
-    Service service(root.path(), true, [&](Json m) {
+    Service service(root.filePath("app"), true, [&](Json m) {
         auto event = m["event"].toString();
         if (event == "error")
             qFatal("%s", qPrintable(m["message"].toString()));
@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
         }
         if (event == "cleared")
             app.exit(requests == 3 && replies == 2 ? 0 : 1);
-    });
+    }, root.path());
     service.init();
     QTimer::singleShot(7000, &app, [&] { app.exit(2); });
     return app.exec();

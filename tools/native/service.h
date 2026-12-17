@@ -6,7 +6,7 @@
 class Media;
 class Service : public QObject {
     QTemporaryDir temp;
-    QString root, profile, address, card, audio, voiceRoot;
+    QString root, profile, address, card, audio, characterRoot, voiceRoot;
     bool voiceAvailable = false;
     bool testing, transferring = false, closing = false;
     Notify notify;
@@ -35,7 +35,8 @@ class Service : public QObject {
     void file(Json req);
 
   public:
-    Service(QString path, bool test, Notify callback);
+    Service(QString path, bool test, Notify callback, QString selected = {});
+    bool busy() const { return transferring || pending; }
     ~Service();
     void init();
     void dispatch(Json req);
