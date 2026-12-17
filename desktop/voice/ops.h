@@ -32,16 +32,28 @@ struct Matrix {
     }
 };
 
-struct Entry { long long offset; int out, in, kernel; };
+#include "q4.h"
+struct Entry { long long offset; int out, in, kernel, format; };
+#include "lora.h"
 struct Weights {
+    Role role;
     std::map<string,Entry> index;
     std::ifstream file{"model.bin",std::ios::binary};
     std::vector<unsigned short> tile;
+    int depth=22,blocks=0;
+    std::vector<unsigned char> codes;
     Weights() : tile(4096*1024) {
         std::ifstream table("index.txt");
         Entry e;
         string name;
-        while(table>>name>>e.offset>>e.out>>e.in>>e.kernel) index[name]=e;
+        table>>name;
+        if(name=="EXPET_Q4V1") {
+            if(!(table>>depth>>blocks)||depth<1||depth>22||blocks<1||blocks>8) throw std::runtime_error("bad depth");
+            while(table>>name>>e.offset>>e.out>>e.in>>e.kernel>>e.format) index[name]=e;
+        } else {
+            table.clear(); table.seekg(0); e.format=0;
+            while(table>>name>>e.offset>>e.out>>e.in>>e.kernel) index[name]=e;
+        }
         if (!file || !index.count("style")) throw std::runtime_error("invalid weight files");
         file.exceptions(std::ios::failbit | std::ios::badbit);
     }
@@ -49,18 +61,30 @@ struct Weights {
         file.seekg(pos);
         file.read(static_cast<char*>(ptr),bytes);
     }
+    void packed(long long offset,size_t n) {
+        if(n%64||n>tile.size()) throw std::runtime_error("invalid Q4 size");
+        codes.resize(n/64*34);read(offset,codes.data(),codes.size());
+        unpack(codes.data(),tile.data(),n);
+    }
+    void expand(long long offset,float* dst,size_t n) {
+        packed(offset,n);
+        const float* lut=half_table();
+        for(size_t i=0;i<n;i++) dst[i]=lut[tile[i]];
+    }
     Vec get(const string& name) {
         auto e=index.at(name);
         if(e.kernel) throw std::runtime_error("packed "+name);
         Vec data(e.in*e.out);
-        read(e.offset,data.data(),data.size()*4);
+        if(e.format==4) expand(e.offset,data.data(),data.size());
+        else read(e.offset,data.data(),data.size()*4);
         return data;
     }
     Matrix row(const string& name,int id=0) {
         auto e=index.at(name);
         if (id<0 || id>=e.out) throw std::runtime_error("embedding id");
         Matrix result(1,e.in);
-        read(e.offset+id*e.in*4,result[0],e.in*4);
+        if(e.format==4) expand(e.offset+id*e.in/64*34,result[0],e.in);
+        else read(e.offset+id*e.in*4,result[0],e.in*4);
         return result;
     }
 };
@@ -78,17 +102,17 @@ __forceinline void each_row(F fn, std::index_sequence<I...>) {
     (fn(std::integral_constant<size_t,I>{}), ...);
 }
 
-// Twelve time steps share each contiguous 16/32-channel half-precision weight vector.
+// MSVC baseline x64 allocates 16 vector registers. Use 12 for accumulated sums.
 // Accumulation stays in float, with no im2col materialization.
 template<int Width>
 VOICE_AVX512 inline void kernel512(const Matrix& x, Matrix& y, const unsigned short* w, const float* bias,
                    int start,int col,int taps,int dilation,int pad) {
-    constexpr int Rows=12;
+    constexpr int Rows=Width==32 ? 6 : 12;
     __m512 lo[Rows],hi[Rows];
-    for(int r=0;r<Rows;r++) {
+    each_row([&](auto r) {
         lo[r]=_mm512_loadu_ps(bias);
         if constexpr(Width==32) hi[r]=_mm512_loadu_ps(bias+16);
-    }
+    },std::make_index_sequence<Rows>{});
     for(int k=0;k<taps;k++) {
         const int pos=start+dilation*k-pad;
         const float* rows[Rows];
@@ -105,10 +129,12 @@ VOICE_AVX512 inline void kernel512(const Matrix& x, Matrix& y, const unsigned sh
             },std::make_index_sequence<Rows>{});
         }
     }
-    for(int r=0;r<Rows && start+r<y.n;r++) {
-        _mm512_storeu_ps(y[start+r]+col,lo[r]);
-        if constexpr(Width==32) _mm512_storeu_ps(y[start+r]+col+16,hi[r]);
-    }
+    each_row([&](auto r) {
+        if (start+int(r)<y.n) {
+            _mm512_storeu_ps(y[start+r]+col,lo[r]);
+            if constexpr(Width==32) _mm512_storeu_ps(y[start+r]+col+16,hi[r]);
+        }
+    },std::make_index_sequence<Rows>{});
 }
 
 VOICE_AVX2 inline float dot256(const float *a,const float *b,int n) {
@@ -138,10 +164,10 @@ VOICE_AVX2 inline void kernel256(const Matrix& x, Matrix& y, const unsigned shor
         for(int t=start;t<start+12 && t<y.n;t+=Rows) {
             auto w=weights;
             __m256 lo[Rows],hi[Rows];
-            for(int r=0;r<Rows;r++) {
+            each_row([&](auto r) {
                 lo[r]=_mm256_loadu_ps(bias+offset);
                 hi[r]=_mm256_loadu_ps(bias+offset+8);
-            }
+            },std::make_index_sequence<Rows>{});
             for(int k=0;k<taps;k++) {
                 int p=t+k*dilation-pad;
                 const float *rows[Rows];
@@ -156,10 +182,12 @@ VOICE_AVX2 inline void kernel256(const Matrix& x, Matrix& y, const unsigned shor
                     },std::make_index_sequence<Rows>{});
                 }
             }
-            for(int r=0;r<Rows && t+r<y.n;r++) {
-                _mm256_storeu_ps(y[t+r]+col+offset,lo[r]);
-                _mm256_storeu_ps(y[t+r]+col+offset+8,hi[r]);
-            }
+            each_row([&](auto r) {
+                if(t+int(r)<y.n) {
+                    _mm256_storeu_ps(y[t+r]+col+offset,lo[r]);
+                    _mm256_storeu_ps(y[t+r]+col+offset+8,hi[r]);
+                }
+            },std::make_index_sequence<Rows>{});
         }
     }
 }
@@ -184,7 +212,12 @@ inline const float *half_table() {
 template<int Width>
 inline void kernel(const Matrix& x, Matrix& y, const unsigned short* w, const float* bias,
                    int start,int col,int taps,int dilation,int pad) {
-    if(active_isa==Isa::AVX512) return kernel512<Width>(x,y,w,bias,start,col,taps,dilation,pad);
+    if(active_isa==Isa::AVX512) {
+        kernel512<Width>(x,y,w,bias,start,col,taps,dilation,pad);
+        if constexpr(Width==32)
+            if(start+6<y.n)kernel512<Width>(x,y,w,bias,start+6,col,taps,dilation,pad);
+        return;
+    }
     if(active_isa==Isa::AVX2) return kernel256<Width>(x,y,w,bias,start,col,taps,dilation,pad);
     const float *lut=half_table();
     int rows=std::min(12,y.n-start);
@@ -206,24 +239,35 @@ inline void kernel(const Matrix& x, Matrix& y, const unsigned short* w, const fl
 }
 
 struct Network : Weights {
-    Matrix conv(const Matrix& x,const string& name,int dilation=1,int stride=1) {
+    // Keep the original call boundary: with /fp:fast, inlining the small wrapper
+    // changes floating-point contraction in callers and can shift PCM by one LSB.
+    __declspec(noinline) Matrix conv(const Matrix& x,const string& name,int dilation=1,int stride=1) {
+        Matrix y(0,0);
+        convInto(x,y,name,dilation,stride);
+        return y;
+    }
+
+    // A separate destination allows the decoder to reuse its large frame buffers.
+    void convInto(const Matrix& x,Matrix& y,const string& name,int dilation=1,int stride=1) {
         auto e=index.at(name+".weight");
-        auto bias=get(name+".bias");
-        if (e.in!=x.c || e.out!=int(bias.size())*stride) throw std::runtime_error("shape "+name);
+        auto bias=blocks && name=="enc_p.style_proj"?role.style:get(name+".bias");
+        if (&x==&y || e.in!=x.c || e.out!=int(bias.size())*stride) throw std::runtime_error("shape "+name);
+        int extra=stride>1 && e.kernel>0 && e.kernel%2==0;
+        y.n=x.n+extra;
+        y.c=e.out;
+        y.data.resize(size_t(y.n)*y.c);
         if(!e.kernel) {
             auto weight=get(name+".weight");
-            Matrix y(x.n,e.out);
             if(x.c%16) throw std::runtime_error("width "+name);
             for(int i=0;i<x.n;i++) for(int j=0;j<e.out;j++)
                 y[i][j]=dot(x[i],weight.data()+j*x.c,x.c)+bias[j];
-            return y;
+            return;
         }
         size_t count=size_t(e.out)*e.in*e.kernel;
         if (count>tile.size() || x.c>4096) throw std::runtime_error("weight tile "+name);
-        read(e.offset,tile.data(),count*2);
-        int extra=stride>1 && e.kernel%2==0;
+        if(e.format==4) packed(e.offset,count);
+        else read(e.offset,tile.data(),count*2);
         int padding=(e.kernel/2)*dilation;
-        Matrix y(x.n+extra,e.out);
         int width=std::min(32,e.out);
         if (int(bias.size()) < width) {
             auto phase=bias;
@@ -240,13 +284,28 @@ struct Network : Weights {
             if(width==32) kernel<32>(x,y,weights,base,start,col,e.kernel,dilation,padding);
             else kernel<16>(x,y,weights,base,start,col,e.kernel,dilation,padding);
         }
+        // Apply B(Ax) without allocating or merging dense weights.
+        auto it=role.layers.find(name);
+        if(it!=role.layers.end()){
+            if(stride!=1) throw std::runtime_error("Invalid role stride");
+            const auto &p=it->second;
+            int r=role.rank;
+            for(int t=0;t<x.n;t++){
+                float h[16]={};
+                for(int j=0;j<r;j++)for(int k=0;k<e.kernel;k++){
+                    int pos=t+k*dilation-padding;
+                    if(pos>=0 && pos<x.n)h[j]+=dot(x[pos],p.a.data()+(j*e.kernel+k)*e.in,e.in);
+                }
+                for(int ch=0;ch<e.out;ch++)
+                    for(int j=0;j<r;j++)y[t][ch]+=h[j]*p.b[ch*r+j];
+            }
+        }
         if(stride>1) {
             y.n=x.n*stride;
             y.c=e.out/stride;
             if(extra) std::memmove(y[0],y[0]+e.out/2,size_t(y.n)*y.c*4);
             y.data.resize(size_t(y.n)*y.c);
         }
-        return y;
     }
 
     void norm(Matrix& x,const string& key,bool bert=false) {
@@ -259,7 +318,7 @@ struct Network : Weights {
             for(int j=0;j<x.c;j++) mean+=a[j];
             mean/=x.c;
             for(int j=0;j<x.c;j++) var+=(a[j]-mean)*(a[j]-mean);
-            float inv=1/std::sqrt(var/x.c+(bert?1e-7:1e-5));
+            float inv=1/std::sqrt(var/x.c+(bert && key.find("adapter.")!=0?1e-7:1e-5));
             for(int j=0;j<x.c;j++) a[j]=(a[j]-float(mean))*inv*scale[j]+shift[j];
         }
     }

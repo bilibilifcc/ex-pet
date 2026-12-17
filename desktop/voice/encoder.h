@@ -98,7 +98,7 @@ struct Encoder : Network {
         norm(x,"embeddings.LayerNorm",true);
         auto local=conv(x,"encoder.conv.conv");
         gelu(local);
-        for(int i=0;i<22;i++) {
+        for(int i=0;i<depth;i++) {
             string name="encoder.layer."+to_string(i);
             x.add(attention(x,name+".attention",true));
             norm(x,name+".attention.output.LayerNorm",true);
@@ -112,6 +112,27 @@ struct Encoder : Network {
             }
         }
         return x;
+    }
+
+    Matrix project(const Matrix& features) {
+        if(!blocks) return conv(features,"enc_p.bert_proj");
+        Matrix x=conv(features,"adapter.0");
+        norm(x,"adapter.1",true);
+        for(int b=0;b<blocks;b++) {
+            string p="adapter."+to_string(b+2)+".";
+            auto q=conv(x,p+"q"),k=conv(x,p+"k"),v=conv(x,p+"v");
+            Matrix out(x.n,x.c);
+            for(int i=0;i<x.n;i++) for(int h=0;h<x.c;h+=64) {
+                float scores[512];
+                for(int j=0;j<x.n;j++) scores[j]=dot(q[i]+h,k[j]+h,64)*.125f;
+                softmax(scores,x.n);
+                for(int j=0;j<x.n;j++)accumulate(out[i]+h,v[j]+h,nullptr,scores[j],64);
+            }
+            x.add(conv(out,p+"o"));norm(x,p+"n1",true);
+            auto hidden=conv(x,p+"f1");gelu(hidden);
+            x.add(conv(hidden,p+"f2"));norm(x,p+"n2",true);
+        }
+        return conv(x,"adapter."+to_string(2+blocks));
     }
 
     void transformer(Matrix& x,const string& name,const Matrix& speaker) {
@@ -129,7 +150,7 @@ struct Encoder : Network {
     }
 
     Matrix encode(const Utterance& u,const Matrix& features,const Matrix& speaker) {
-        auto projection=conv(features,"enc_p.bert_proj");
+        auto projection=project(features);
         auto style=conv(row("style"),"enc_p.style_proj");
         auto phones=get("enc_p.emb.weight"), tones=get("enc_p.tone_emb.weight"), languages=get("enc_p.language_emb.weight");
         Matrix x(2*u.phone.size()+1,192);

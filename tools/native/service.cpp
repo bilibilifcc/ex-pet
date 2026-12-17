@@ -188,6 +188,15 @@ void Service::init() {
                          QFileInfo(root+"/bin/frontend.exe").isFile();
         for (auto file : {"/model.bin", "/index.txt", "/vocab.txt", "/dict/sys.dic"})
             voiceAvailable &= QFileInfo(voiceRoot + file).isFile();
+        QString voiceModel;
+        if (voiceAvailable) {
+            QFile index(voiceRoot + "/index.txt");
+            voiceAvailable = index.open(QIODevice::ReadOnly);
+            const bool lite = voiceAvailable && index.readLine(80).startsWith("EXPET_Q4V1 ");
+            voiceModel = lite ? "JP-Lite" : "JP-Extra";
+            if (lite && !QFileInfo(voiceRoot + "/voice.safetensors").isFile())
+                voiceAvailable = false;
+        }
         if (voiceAvailable)
             cpu.start(root + "/bin/voice.exe", QStringList{"--cpu"});
         QString isa = "未启用";
@@ -195,7 +204,7 @@ void Service::init() {
             isa = QString(cpu.readAllStandardOutput()).trimmed() + "（自动）";
         media = std::make_unique<Media>(testing,
                                         [this](Json event) { report(event["event"].toString(), event); });
-        report("init", {{"voiceAvailable", voiceAvailable}, {"cpu", isa}, {"settings", cfg}, {"key", !key().isEmpty()}, {"history", recent(40)}});
+        report("init", {{"voiceAvailable", voiceAvailable}, {"voiceModel", voiceModel}, {"cpu", isa}, {"settings", cfg}, {"key", !key().isEmpty()}, {"history", recent(40)}});
     } catch (QString msg) {
         report("error", {{"message", msg}});
     }

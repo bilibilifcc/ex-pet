@@ -153,7 +153,7 @@ class Assistant : public QWidget {
     QPlainTextEdit *log = new QPlainTextEdit;
     QString emotion = "neutral";
     QPixmap picture;
-    QString acceleration;
+    QString acceleration, voiceModel;
     bool voiceAvailable = false;
     bool hasKey = false;
     void send(QString cmd, Json data = {}) {
@@ -638,6 +638,7 @@ class Assistant : public QWidget {
             toggle("启用语音", "tts_enabled");
             number("语速调整", "tts_rate", -1, 1, 0.05);
             number("电脑音量", "tts_volume", 0, 1, 0.05);
+            row("语音模型", label(voiceModel, "muted"));
             row("CPU 加速", label(acceleration, "muted"));
             row("播放位置", label(address->text().isEmpty() ? "电脑" : "歌词屏", "muted"));
             break;
@@ -944,6 +945,7 @@ class Assistant : public QWidget {
             initialized = true;
             voiceAvailable = m["voiceAvailable"].toBool();
             acceleration = m["cpu"].toString();
+            voiceModel = m["voiceModel"].toString();
             hasKey = m["key"].toBool();
             theme();
             character();
@@ -1061,7 +1063,12 @@ class Assistant : public QWidget {
             chatStatus->show();
             submit->setEnabled(true);
         }
-        if (testing && (event == "error" || event == "synthesized" || event == "connection")) {
+        if (testing && (event == "error" || event == "synthesized" || event == "connection" || event == "play")) {
+            if (event == "play") {
+                m = {{"event", "play"}, {"model", voiceModel},
+                     {"active", player && player->state() == QAudio::ActiveState},
+                     {"rate", player ? player->format().sampleRate() : 0}};
+            }
             QFile out(root + "/.cache/native-result.txt");
             out.open(QIODevice::WriteOnly | QIODevice::Append);
             out.write(QJsonDocument(m).toJson(QJsonDocument::Compact) + "\n");
