@@ -5,7 +5,6 @@
 <p align="center">让桌宠从 Windows 桌面走到一块 6.2 英寸的小屏上。</p>
 <p align="center">
   <a href="docs/REPRODUCE.md">复刻指南</a> ·
-  <a href="docs/CHARACTER_CARDS.md">角色卡制作指南</a> ·
   <a href="desktop/README.md">语音资源</a> ·
   <a href="docs/NETWORK.md">联网排查</a> ·
   <a href="LICENSE">AGPL-3.0</a>
@@ -28,7 +27,7 @@ EX桌宠由 Windows 上位机和 ESP32-P4 触控屏组成。电脑负责角色�
 
 <img src="./assets/demo/talk-test.png" alt="测试窗口">
 
-点击桌宠发送消息，默认角色是月社妃。
+点击桌宠和内置的月社妃聊天。[对话和记忆](docs/PET.md#对话和记忆)
 
 可在「桌宠与外观」调整大小、位置和窗口层级。支持主动搭话，允许发送截图会将当前画面发给配置的视觉服务，按需开启。
 
@@ -37,12 +36,6 @@ EX桌宠由 Windows 上位机和 ESP32-P4 触控屏组成。电脑负责角色�
 | 桌面主窗口 | 外观与行为 |
 | :---: | :---: |
 | ![屏幕连接、歌词校准和桌宠入口](assets/demo/native-home.png) | ![桌宠大小、置顶、全屏隐藏和主题设置](assets/demo/native-settings.png) |
-
-### 制作和切换角色
-
-把[角色卡制作指南](docs/CHARACTER_CARDS.md)和自己的角色想法发给 AI，拿到成品后解压，在 `ex-pet-card-maker.exe` 中导入 JSON。也可以手工填写名称和设定，选择一张主立绘即可添加。
-
-在「设置 → 角色」刷新、搜索或切换角色。点「详情」可查看设定、编辑或删除自定义卡。内置月社妃固定只读。已连接的屏幕会同步名称和立绘。[模型格式与角色记忆](docs/PET.md)
 
 ### 在小屏上切换应用
 

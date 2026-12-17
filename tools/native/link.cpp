@@ -1,6 +1,5 @@
 #include "bulk_wire.h"
 #include "link.h"
-#include "cards.h"
 #include <zlib.h>
 #include <QNetworkProxy>
 namespace {
@@ -105,7 +104,7 @@ void Link::sendBlocks(const QByteArray &data, int start, int total) {
             if (!ack["ok"].toBool())
                 throw ack["error"].toString("设备拒绝数据块");
             const int end = qMin(sent, begin + (i - first + 1) * bulk_wire::chunk);
-            if (ws.requestUrl().path() != "/ws" && ack["offset"] != start + end)
+            if (ws.requestUrl().path() == "/music" && ack["offset"] != start + end)
                 throw QString("文件偏移不匹配");
         }
     }
@@ -115,7 +114,7 @@ Json Link::request(QString type, Json obj, QByteArray *download) {
     obj["v"] = 1;
     obj["seq"] = ++seq;
     send(frame(obj));
-    wait(false, type == "pet_card_default" || type == "hello" ? 10000 : 3000);
+    wait(false, type == "hello" ? 10000 : 3000);
     auto packet = inbox.dequeue();
     if (download && packet.startsWith("BLK1")) {
         bulk_wire::Block b{};
@@ -139,55 +138,14 @@ Json Link::request(QString type, Json obj, QByteArray *download) {
     }
     return reply;
 }
-namespace {
-void syncCard(Link &port, const Json &hello, const QString &card) {
-    if (card.isEmpty()) return;
-    if (hello["card_protocol"] != "PET1_BLK1") {
-        if (card == "builtin") return;
-        throw QString("请升级屏幕固件以支持角色切换");
-    }
-    // Imported cards are immutable and each import receives a fresh UUID.
-    const QString id = card == "builtin" ? card : cards::syncId(card);
-    if (hello["card_id"] == id) return;
-    if (card == "builtin") {
-        if (port.request("pet_card_default")["card_id"] != id) throw QString("屏幕内置角色恢复失败");
-        return;
-    }
-    const QString base = card + "/resources/assets/character_chibi/";
-    QByteArray pixels;
-    QString map;
-    QMap<QString,int> unique;
-    for (const auto &key : cards::emotions) {
-        auto path = base + key + "/1.png";
-        if (!QFileInfo(path).isFile()) path = base + "neutral/1.png";
-        auto image = cards::fit(cards::readImage(path), {320,480});
-        auto bytes = QByteArray::fromRawData(reinterpret_cast<const char *>(image.constBits()), 320*480*4);
-        const auto digest = sha(bytes);
-        if (!unique.contains(digest)) {
-            unique.insert(digest, unique.size());
-            pixels.append(bytes);
-        }
-        map += QString::number(unique.value(digest));
-    }
-    port.request("pet_card_begin", {{"id", id}, {"name", characterName(card)}, {"map", map},
-                                   {"bytes", pixels.size()}, {"crc", double(crc(pixels))}});
-    port.sendBlocks(pixels, 0, pixels.size());
-    if (port.request("pet_card_commit")["card_id"] != id)
-        throw QString("屏幕未确认角色");
-}
-}
-void petOutput(QString address, QString action, Json data, QByteArray pcm, Stop stop, QString card) {
+void petOutput(QString address, QString action, Json data, QByteArray pcm, Stop stop) {
     Link port(address, "/pet", stop);
     auto ack = port.request("hello");
     if (ack["pet_capability"] != "pet_pcm24_stream_v2")
         throw QString("请更新屏幕固件");
-    if (action != "pet_stop" && !card.isEmpty()) {
-        syncCard(port, ack, card);
-        if (action == "syncCard") return;
-    }
     if (action != "audio") {
         port.request(action, data);
-        if (action == "pet_text" && (card.isEmpty() || ack["card_protocol"] != "PET1_BLK1") && !ack["assets_ready"].toBool())
+        if (action == "pet_text" && !ack["assets_ready"].toBool())
             throw QString("设备缺少 Q 版素材，请复制 SD 卡资源并重启。");
         return;
     }

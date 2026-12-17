@@ -13,7 +13,7 @@ void lyrics_leave() { lyrics_ui_set_active(false); }
 lv_obj_t *clock() { clock_ui_create(services.clock); return clock_ui_screen(); }
 
 const AppDefinition definitions[] = {
-    {"pet", "桌宠", "Companion", AppIcon::Pet, "语音与对话", "Voice and chat", pet_ui_create, nullptr, nullptr},
+    {"pet", "桌宠", "Companion", AppIcon::Pet, "月社妃", "Yueshefei", pet_ui_create, nullptr, nullptr},
     {"lyrics", "歌词", "Lyrics", AppIcon::Lyrics, "上位机实时同步", "Live lyrics",
         lyrics, lyrics_enter, lyrics_leave, lyrics_ready},
     {"clock", "时钟", "Clock", AppIcon::Clock, "自动校时 / 多种风格", "Network time / Styles",
