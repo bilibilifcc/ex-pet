@@ -128,25 +128,36 @@ struct Voice:Encoder {
         for(float& v:x.data) v=v<0?v*slope:v;
     }
 
-    Vec decode(Matrix x) {
+    Vec decode(Matrix x,int trimLeft,int trimRight) {
         constexpr int stride[]={8,8,2,2,2};
         for(int stage=0;stage<5;stage++) {
             activate(x);
             x=conv(x,"dec.ups."+to_string(stage),1,stride[stage]);
             Matrix sum(x.n,x.c);
+            Matrix residual(0,0),scratch(x.n,x.c),y(0,0);
             for(int branch=0;branch<3;branch++) {
                 string name="dec.resblocks."+to_string(stage*3+branch);
-                Matrix residual=x;
+                residual=x;
                 for(int j=0;j<3;j++) {
-                    auto y=residual;
+                    for(size_t i=0;i<residual.data.size();i++) {
+                        const float v=residual.data[i];
+                        scratch.data[i]=v<0?v*.1f:v;
+                    }
+                    convInto(scratch,y,name+".convs1."+to_string(j),2*j+1);
                     activate(y);
-                    y=conv(y,name+".convs1."+to_string(j),2*j+1);
-                    activate(y);
-                    residual.add(conv(y,name+".convs2."+to_string(j)));
+                    convInto(y,scratch,name+".convs2."+to_string(j));
+                    residual.add(scratch);
                 }
                 sum.add(residual);
             }
             x=std::move(sum);
+            // Drop redundant context before the expensive high-rate stages.
+            if(stage==0 && (trimLeft || trimRight)) {
+                x.n-=(trimLeft+trimRight)*stride[0];
+                const size_t size=size_t(x.n)*x.c;
+                if(trimLeft) std::memmove(x[0],x[trimLeft*stride[0]],size*sizeof(float));
+                x.data.resize(size);
+            }
             for(float& v:x.data) v/=3;
         }
         activate(x,.01f);
@@ -168,14 +179,19 @@ struct Voice:Encoder {
         source.add(conv(speaker,"dec.cond"));
         Vec audio;
         audio.reserve(z.n*512);
-        // Include the full receptive field on both sides, then discard the overlap.
-        constexpr int chunk=80,margin=13;
+        // Each residual stage has radius 5*(1+3+5+1+1+1)=60. Propagating
+        // the final radius 3 backwards through the last four upsamplers
+        // gives 32, 46, 55, 16 rows respectively. After the first 8x stage
+        // only 16 rows (two latent frames) of context per side are needed.
+        constexpr int chunk=80,margin=13,remaining=2;
         for(int i=0;i<z.n;i+=chunk) {
             int left=std::max(i-margin,0),right=std::min(z.n,i+chunk+margin);
             Matrix block(right-left,512);
             std::copy_n(source[left],block.data.size(),block[0]);
-            auto samples=decode(std::move(block));
-            auto first=samples.begin()+(i-left)*512;
+            int trimLeft=std::max(0,i-left-remaining);
+            int trimRight=std::max(0,right-i-chunk-remaining);
+            auto samples=decode(std::move(block),trimLeft,trimRight);
+            auto first=samples.begin()+(i-left-trimLeft)*512;
             audio.insert(audio.end(),first,first+std::min(chunk,z.n-i)*512);
         }
         return audio;
@@ -235,9 +251,23 @@ int main(int argc,char** argv) {
         Utterance u(std::cin);
         Voice net;
         net.rng.seed(argc>3 && string(argv[3])!="random"?std::stoul(argv[3]):std::random_device{}());
-        auto speaker=net.row("emb_g.weight");
+
         auto features=net.deberta(u);
         metric("bert");
+        if(argc>4 && string(argv[4])=="features") {
+            auto v=net.project(features);
+            _setmode(_fileno(stdout),_O_BINARY);
+            std::fwrite(v[0],sizeof(float),v.data.size(),stdout);
+            return 0;
+        }
+        // A legacy JP-Extra card supplies its own speaker and style in model.bin.
+        auto speaker=net.row("emb_g.weight");
+        if(net.blocks) {
+            net.role.load(net.index);
+            speaker.data=net.role.speaker;
+            metric("role");
+        }
+        std::vector<unsigned char>().swap(net.codes);
         // Decoder and flow layers need at most half of the encoder scratch space.
         std::vector<unsigned short>(2097152).swap(net.tile);
         auto x=net.encode(u,features,speaker);
