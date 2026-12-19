@@ -31,7 +31,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
     }
     CloseHandle(proc.hThread);
     DWORD result=0;
-    if (wcscmp(args,L"--self-test")==0) {
+    if (wcscmp(args,L"--self-test")==0 || wcscmp(args,L"--self-test --autostart")==0) {
         WaitForSingleObject(proc.hProcess, INFINITE);
         GetExitCodeProcess(proc.hProcess,&result);
     }
