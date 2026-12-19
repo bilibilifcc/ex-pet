@@ -1,7 +1,7 @@
 #include "battery.h"
 #include "app_ui.h"
 #include "battery_state.h"
-#include "driver/i2c_master.h"
+#include "board_i2c.h"
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
 #include "freertos/FreeRTOS.h"
@@ -14,7 +14,7 @@
 namespace {
 const char *TAG = "battery";
 // P4 原理图：AXP_SDA/SCL -> I2C_SDA1/SCL1 -> GPIO28/29。
-// 现有触摸驱动已将这组引脚注册为 IDF I2C_NUM_0，复用同一个 bus。
+// 电量计独立挂接到板级总线，无需等待触摸芯片响应。
 constexpr uint8_t address = 0x34;
 constexpr int timeout_ms = 100;
 i2c_master_dev_handle_t device;
@@ -74,7 +74,7 @@ esp_err_t enable_bit(uint8_t reg, uint8_t bit) {
 esp_err_t prepare() {
     if (!device) {
         i2c_master_bus_handle_t bus;
-        esp_err_t ret = i2c_master_get_bus_handle(I2C_NUM_0, &bus);
+        esp_err_t ret = board_i2c_get(&bus);
         if (ret != ESP_OK) return ret;
         i2c_device_config_t config = {};
         config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
@@ -137,6 +137,7 @@ void publish(const BatteryState &state) {
 
 void worker(void *) {
     bool ready = false;
+    bool first_sample = true;
     esp_err_t last_error = ESP_OK;
     int restored = -1;
     nvs_handle_t handle;
@@ -184,6 +185,10 @@ void worker(void *) {
             std::lock_guard<std::mutex> guard(state_lock);
             state.applying = !manual && view.applying;
             view = state;
+        }
+        if (ready && first_sample) {
+            ESP_LOGI(TAG, "首次采样：电池=%d，电量=%d%%，外电=%d", state.present, state.percent, state.usb_power);
+            first_sample = false;
         }
         publish(state); // 释放快照锁后才进入LVGL，避免锁顺序倒置。
         xQueueReceive(requests, &command, pdMS_TO_TICKS(ready ? 2000 : 10000));

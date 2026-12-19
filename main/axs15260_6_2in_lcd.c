@@ -5,7 +5,7 @@
 #include "axs15260_6_2in_lcd.h"
 
 #include "driver/gpio.h"
-#include "driver/i2c_master.h"
+#include "board_i2c.h"
 #include "esp_check.h"
 #include "esp_lcd_axs15260.h"
 #include "esp_lcd_mipi_dsi.h"
@@ -26,11 +26,8 @@ static const char *TAG = "axs15260_lcd";
 #define MIPI_DSI_PHY_PWR_LDO_CHAN       3
 #define MIPI_DSI_PHY_PWR_LDO_VOLTAGE_MV 2500
 
-// ============ 触摸 I2C 端口 ============
-#define TP_I2C_PORT  I2C_NUM_0
-
 static esp_ldo_channel_handle_t s_phy_ldo = NULL;
-static axs15260_touch_handle_t s_axs_touch = NULL;
+static axs15260_touch_config_t s_touch_config;
 
 // ------------------------------------------------------------------
 // 面板上电 + 初始化
@@ -143,7 +140,6 @@ static esp_err_t axs15260_lcd_init(gpio_num_t pin_rst, gpio_num_t pin_bl,
 #define TOUCH_TASK_PRIORITY   5
 
 static lv_indev_t *s_indev = NULL;
-static TaskHandle_t s_touch_task = NULL;
 static int16_t s_last_x = 0;
 static int16_t s_last_y = 0;
 static lv_indev_state_t s_touch_state = LV_INDEV_STATE_RELEASED;
@@ -161,10 +157,10 @@ static void axs_indev_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 static void IRAM_ATTR axs_touch_isr_cb(axs15260_touch_handle_t handle, void *user_data)
 {
     (void)handle;
-    (void)user_data;
-    if (s_touch_task) {
+    TaskHandle_t task = (TaskHandle_t)user_data;
+    if (task) {
         BaseType_t task_woken = pdFALSE;
-        vTaskNotifyGiveFromISR(s_touch_task, &task_woken);
+        vTaskNotifyGiveFromISR(task, &task_woken);
         portYIELD_FROM_ISR(task_woken);
     }
 }
@@ -172,13 +168,44 @@ static void IRAM_ATTR axs_touch_isr_cb(axs15260_touch_handle_t handle, void *use
 // 触摸任务：INT 事件到来才读 I2C，更新缓存并推送 LVGL
 static void axs_touch_task(void *arg)
 {
-    (void)arg;
-    ESP_LOGI(TAG, "✅ 触摸中断任务已启动");
+    axs15260_touch_config_t *cfg = arg;
+    axs15260_touch_handle_t touch = NULL;
+    unsigned retry_ms = 100;
+    unsigned attempt = 0;
+    bool probed = false;
+    // 冷启动时 LCD 可能先于触摸芯片就绪。只重试未完成的步骤，不持有 LVGL 锁，
+    // 不脉冲共享复位脚 GPIO26，也不拆除电量计所在的总线。
+    for (;;) {
+        esp_err_t ret = ESP_OK;
+        if (!cfg->bus_handle) ret = board_i2c_get(&cfg->bus_handle);
+        if (ret == ESP_OK && !touch) ret = axs15260_touch_new(cfg, &touch);
+        if (ret == ESP_OK && !probed) {
+            uint16_t version = 0;
+            ret = axs15260_touch_get_version(touch, &version);
+            if (ret == ESP_OK && version == 0xFFFF) ret = ESP_ERR_INVALID_RESPONSE;
+            if (ret == ESP_OK) {
+                ESP_LOGI(TAG, "触摸固件版本 0x%04X", version);
+                probed = true;
+            }
+        }
+        if (ret == ESP_OK)
+            ret = axs15260_touch_register_cb(touch, axs_touch_isr_cb, xTaskGetCurrentTaskHandle());
+        if (ret == ESP_OK) break;
+        ++attempt;
+        if (attempt <= 5 || attempt % 30 == 0)
+            ESP_LOGW(TAG, "触摸未就绪 (%s)，%u ms 后重试，次数=%u", esp_err_to_name(ret), retry_ms, attempt);
+        vTaskDelay(pdMS_TO_TICKS(retry_ms));
+        retry_ms = retry_ms < 1000 ? retry_ms * 2 : 2000;
+    }
+    ESP_LOGI(TAG, "AXS15260 触摸中断已就绪，重试次数=%u", attempt);
+    // 注册下降沿中断前可能已有触摸按下，只在 INT 有效时补读。
+    if (gpio_get_level(cfg->int_gpio) == 0) xTaskNotifyGive(xTaskGetCurrentTaskHandle());
+    bool first_press = true;
     while (true) {
         ulTaskNotifyTake(pdFALSE, portMAX_DELAY);
         do {
             axs15260_touch_data_t td = {0};
-            esp_err_t ret = axs15260_touch_read(s_axs_touch, &td);
+            esp_err_t ret = axs15260_touch_read(touch, &td);
             if (ret != ESP_OK || td.point_num == 0) {
                 continue;
             }
@@ -192,6 +219,10 @@ static void axs_touch_task(void *arg)
             if (s_indev && lvgl_port_lock(0)) {
                 lv_indev_read(s_indev);
                 lvgl_port_unlock();
+                if (first_press && s_touch_state == LV_INDEV_STATE_PRESSED) {
+                    first_press = false;
+                    ESP_LOGI(TAG, "首次触摸按下已送达 LVGL");
+                }
             }
         } while (ulTaskNotifyTake(pdFALSE, 0) > 0);
     }
@@ -200,7 +231,7 @@ static void axs_touch_task(void *arg)
 static void axs15260_touch_attach(lv_display_t *disp, const lcd_touch_pins_t *pins,
                                   uint32_t h_res, uint32_t v_res)
 {
-    axs15260_touch_config_t cfg = {
+    s_touch_config = (axs15260_touch_config_t){
         .i2c_sda = pins->sda,
         .i2c_scl = pins->scl,
         // ⚠️ 触摸复位与 LCD 共用 GPIO26，且本驱动在 touch_new 里会打复位脉冲。
@@ -208,41 +239,29 @@ static void axs15260_touch_attach(lv_display_t *disp, const lcd_touch_pins_t *pi
         //    共享复位已由 lcd_init 完成（触摸随 LCD 一同复位过了）。
         .rst_gpio = GPIO_NUM_NC,
         .int_gpio = pins->irq,
-        .i2c_port = TP_I2C_PORT,
         .i2c_freq_hz = AXS15260_TOUCH_I2C_FREQ_HZ,
         .x_max = h_res,
         .y_max = v_res,
-        .flags = { .swap_xy = 0, .mirror_x = 0, .mirror_y = 0 },
+        .flags = { .defer_probe = 1 },
     };
-    if (axs15260_touch_new(&cfg, &s_axs_touch) != ESP_OK) {
-        ESP_LOGW(TAG, "⚠️ AXS15260 触摸初始化失败（检查 SDA=%d/SCL=%d/INT=%d 及地址 0x3B）",
-                 pins->sda, pins->scl, pins->irq);
-        return;
-    }
-
-    if (xTaskCreate(axs_touch_task, "axs_touch", TOUCH_TASK_STACK_SIZE, NULL,
-                    TOUCH_TASK_PRIORITY, &s_touch_task) != pdPASS) {
-        ESP_LOGW(TAG, "⚠️ 创建触摸中断任务失败");
-        axs15260_touch_del(s_axs_touch);
-        s_axs_touch = NULL;
-        return;
-    }
-
-    // LVGL indev 创建也需在 lvgl_port 锁内（与渲染任务共享 LVGL 状态）
-    if (lvgl_port_lock(0)) {
-        s_indev = lv_indev_create();
+    // 在启动背光管理前注册输入设备，即使触摸延迟就绪，唤醒事件也不会漏挂。
+    lvgl_port_lock(0);
+    s_indev = lv_indev_create();
+    if (s_indev) {
         lv_indev_set_type(s_indev, LV_INDEV_TYPE_POINTER);
         lv_indev_set_read_cb(s_indev, axs_indev_read_cb);
         lv_indev_set_mode(s_indev, LV_INDEV_MODE_EVENT);
         lv_indev_set_display(s_indev, disp);
-        lvgl_port_unlock();
     }
-
-    if (axs15260_touch_register_cb(s_axs_touch, axs_touch_isr_cb, NULL) != ESP_OK) {
-        ESP_LOGW(TAG, "⚠️ 注册触摸 INT 回调失败");
+    lvgl_port_unlock();
+    if (!s_indev) {
+        ESP_LOGE(TAG, "创建 LVGL 触摸输入设备失败");
         return;
     }
-    ESP_LOGI(TAG, "✅ AXS15260 触摸已按 INT 事件模式挂到 LVGL");
+    if (xTaskCreate(axs_touch_task, "axs_touch", TOUCH_TASK_STACK_SIZE, &s_touch_config,
+                    TOUCH_TASK_PRIORITY, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "创建触摸中断任务失败");
+    }
 }
 
 // ------------------------------------------------------------------
