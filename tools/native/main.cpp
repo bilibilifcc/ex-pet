@@ -478,7 +478,16 @@ class Assistant : public QWidget {
             v = prefs.value(key, fallback.toBool()).toBool();
         if (local && fallback.isDouble())
             v = prefs.value(key, fallback.toInt()).toInt();
-        QString current;
+        choiceRow(title, list, v, [=](QJsonValue value) {
+            if (local) {
+                prefs.setValue(key, value.toVariant());
+                sync();
+            } else
+                setPet(key, value);
+        });
+    }
+    void choiceRow(QString title, Options list, QJsonValue v, std::function<void(QJsonValue)> apply,
+                   QString current = {}) {
         for (auto item : list)
             if (item.second == v)
                 current = item.first;
@@ -488,11 +497,7 @@ class Assistant : public QWidget {
                 auto opt = button(
                     item.first + (item.second == v ? "    ✓" : ""),
                     [=] {
-                        if (local) {
-                            prefs.setValue(key, item.second.toVariant());
-                            sync();
-                        } else
-                            setPet(key, item.second);
+                        apply(item.second);
                         settingsPage();
                     },
                     item.second == v ? "primary" : "");
@@ -503,6 +508,44 @@ class Assistant : public QWidget {
         });
         b->setStyleSheet("text-align:right;");
         row(title, b);
+    }
+    void startupChoice() {
+        // The self-test exercises the same registry operations under its isolated test profile.
+        const QString key = testing ? "HKEY_CURRENT_USER\\Software\\LyricsScreenTests\\SyncAssistant\\Run"
+                                    : "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+        const QString name = "EX-Pet";
+        const QString launcher = QDir::toNativeSeparators(root + "/ex-pet.exe");
+        const QString command = "\"" + launcher + "\" --autostart";
+        QSettings run(key, QSettings::NativeFormat);
+        run.setFallbacksEnabled(false);
+        const QString saved = run.value(name).toString();
+        if (run.status() != QSettings::NoError) {
+            row("开机自启", label("无法读取启动项", "muted"));
+            return;
+        }
+        const bool other = !saved.isEmpty() && saved.compare(command, Qt::CaseInsensitive) != 0;
+        const QString enable = other ? "开启（使用当前目录）" : "开启";
+        choiceRow("开机自启", {{"关闭", false}, {enable, true}},
+                  other ? QJsonValue() : QJsonValue(!saved.isEmpty()), [=](QJsonValue value) {
+            if (value.toBool() && !QFileInfo(launcher).isFile()) {
+                QMessageBox::warning(&settings, "开机自启", "未找到 ex-pet.exe，请先完整解压上位机。");
+                return;
+            }
+            if (value.toBool() && command.size() > 260) {
+                QMessageBox::warning(&settings, "开机自启", "启动路径过长，请将上位机移到较短的目录后重试。");
+                return;
+            }
+            QSettings entry(key, QSettings::NativeFormat);
+            entry.setFallbacksEnabled(false);
+            if (value.toBool())
+                entry.setValue(name, command);
+            else
+                entry.remove(name);
+            entry.sync();
+            if (entry.status() != QSettings::NoError ||
+                entry.value(name).toString() != (value.toBool() ? command : QString()))
+                QMessageBox::warning(&settings, "开机自启", "无法更新当前用户的 Windows 启动项，请检查系统权限。");
+        }, "其他目录");
     }
     void toggle(QString title, QString key, bool local = false, bool initial = false) {
         choice(title, key, {{"关闭", false}, {"开启", true}}, local, initial);
@@ -586,6 +629,7 @@ class Assistant : public QWidget {
             break;
         }
         case 1:
+            startupChoice();
             toggle("启动时显示桌宠", "auto_pet", true, true);
             choice("桌宠大小", "character_height",
                    {{"迷你 · 220", 220}, {"小号 · 310", 310}, {"中号 · 440", 440}, {"原大 · 620", 620}});
@@ -702,7 +746,7 @@ class Assistant : public QWidget {
                 tabs->addTab(view, name);
             };
             add("快速开始",
-                R"(<h2>歌词同步</h2><ol><li>将电脑和屏幕连接到同一局域网。在屏幕的设置 → 文件管理中查看本机 IP。</li><li>在主窗口输入 IP，点击连接。打开 QQ 音乐并播放歌曲。</li><li>没有歌词时，在设置 → 歌词与同步中选择 QQ 音乐的 QRC 缓存目录。分目录存放请开启搜索子目录。</li></ol><h3>时间校准</h3><p>正偏移让歌词提前，负偏移让歌词延后。点击归零恢复。语言和步长在设置中选择，修改直接生效。</p><h3>窗口与托盘</h3><p>关闭或最小化主窗口会保留后台同步。全部收起隐藏桌宠和对话。单击托盘恢复助手，右键可完全退出。</p>)");
+                R"(<h2>歌词同步</h2><ol><li>将电脑和屏幕连接到同一局域网。在屏幕的设置 → 文件管理中查看本机 IP。</li><li>在主窗口输入 IP，点击连接。打开 QQ 音乐并播放歌曲。</li><li>没有歌词时，在设置 → 歌词与同步中选择 QQ 音乐的 QRC 缓存目录。分目录存放请开启搜索子目录。</li></ol><h3>时间校准</h3><p>正偏移让歌词提前，负偏移让歌词延后。点击归零恢复。语言和步长在设置中选择，修改直接生效。</p><h3>开机自启</h3><p>在「设置 → 桌宠与外观」开启后，登录 Windows 时助手会进入托盘。「启动时显示桌宠」单独控制桌宠是否出现。移动程序目录后，请在新目录重新开启。如果 Windows 禁用了启动项，请在系统的「应用 → 启动」中允许 EX-Pet。</p><h3>窗口与托盘</h3><p>关闭或最小化主窗口会保留后台同步。全部收起隐藏桌宠和对话。单击托盘恢复助手，右键可完全退出。</p>)");
             add("桌宠与语音",
                 QString("<h2>") + petName.toHtmlEscaped() + R"(</h2><p>在对话设置填入 API Key。点击桌宠展开对话，关闭锁定右下角后可拖动角色。右键打开菜单。</p><p>主动搭话不会打开窗口。连续两次搭话无人回应，会暂缓打扰。开启「回忆相关旧对话」后，手动聊天可额外发送最多三条相关用户原话给对话服务。允许屏幕截图后，主动搭话会把当前屏幕图像发给已配置的视觉模型。关闭该选项即停止发送。免打扰开始和结束相同时不限制时段。</p><p>本机 CPU 生成日语音频。填有设备地址时向歌词屏发送台词和语音，清空地址后使用电脑扬声器。设备音量可在屏幕「设置 → 系统 → 扬声器音量」调节，单句最长 40 秒。</p>)");
             add("Wi-Fi 文件",
@@ -917,7 +961,7 @@ class Assistant : public QWidget {
             if (reason == QSystemTrayIcon::Trigger)
                 showMain();
         });
-        if (!testing)
+        if (!testing || qApp->arguments().contains("--autostart"))
             tray.show();
         connect(&active, &QTimer::timeout, this, [this] {
             if (!testing && input->text().trimmed().isEmpty() && submit->isEnabled())
@@ -960,8 +1004,15 @@ class Assistant : public QWidget {
             sync();
             active.start(30000);
             foreground.start(900);
-            if (testing)
-                selfTest();
+            if (testing) {
+                QTimer::singleShot(0, this, [this] {
+                    const bool trayStart = qApp->arguments().contains("--autostart") &&
+                                           QSystemTrayIcon::isSystemTrayAvailable();
+                    if (isVisible() == trayStart || (trayStart && !tray.isVisible()))
+                        qFatal("unexpected startup window state");
+                    selfTest();
+                });
+            }
         } else if (event == "invalidAddress") {
             linked = false;
             address->setEnabled(true);
@@ -1131,10 +1182,31 @@ class Assistant : public QWidget {
         for (int i = 0; i < categories->count(); i++)
             categories->setCurrentRow(i);
         categories->setCurrentRow(1);
-        auto choices = page->widget()->findChildren<QPushButton *>();
-        if (choices.size() < 5)
-            qFatal("settings missing");
-        choices[1]->click();
+        auto startupButton = [this](const QString &expected) {
+            auto buttons = page->widget()->findChildren<QPushButton *>();
+            if (buttons.size() < 6 || !buttons.first()->text().startsWith(expected))
+                qFatal("unexpected startup status");
+            return buttons.first();
+        };
+        auto selectStartup = [this, &startupButton](const QString &expected, bool on) {
+            startupButton(expected)->click();
+            auto options = page->widget()->findChildren<QPushButton *>();
+            if (options.size() != 3) qFatal("startup options missing");
+            options[on ? 2 : 1]->click();
+        };
+        selectStartup("关闭", true);
+        const QString command = "\"" + QDir::toNativeSeparators(root + "/ex-pet.exe") + "\" --autostart";
+        if (prefs.value("Run/EX-Pet").toString() != command) qFatal("invalid startup command");
+        startupButton("开启");
+        prefs.setValue("Run/EX-Pet", "\"C:\\Old Folder\\ex-pet.exe\" --autostart");
+        prefs.sync();
+        settingsPage();
+        selectStartup("其他目录", true);
+        if (prefs.value("Run/EX-Pet").toString() != command) qFatal("startup path not updated");
+        selectStartup("开启", false);
+        if (prefs.contains("Run/EX-Pet")) qFatal("startup entry not removed");
+        startupButton("关闭");
+        page->widget()->findChildren<QPushButton *>()[2]->click();
         auto options = page->widget()->findChildren<QPushButton *>();
         if (options.size() != 5)
             qFatal("choice detail missing");
@@ -1222,11 +1294,14 @@ int main(int argc, char **argv) {
     if (testing)
         QDir().mkpath(root + "/.cache");
     QString instance = testing ? "LyricsScreen.NativeTest" : "LyricsScreen.SyncAssistant.v1";
+    const bool autostart = app.arguments().contains("--autostart");
     QLocalSocket socket;
     socket.connectToServer(instance);
     if (socket.waitForConnected(250)) {
-        socket.write("show");
-        socket.waitForBytesWritten(300);
+        if (!autostart) {
+            socket.write("show");
+            socket.waitForBytesWritten(300);
+        }
         return 0;
     }
     QLocalServer server;
@@ -1235,12 +1310,19 @@ int main(int argc, char **argv) {
     Assistant window;
     QObject::connect(&server, &QLocalServer::newConnection, &window, [&] {
         while (auto s = server.nextPendingConnection()) {
-            s->disconnectFromServer();
-            s->deleteLater();
+            auto receive = [s, &window] {
+                if (s->bytesAvailable() < 4) return;
+                if (s->read(4) == "show") window.restore();
+                s->disconnectFromServer();
+            };
+            QObject::connect(s, &QLocalSocket::disconnected, s, &QObject::deleteLater);
+            QObject::connect(s, &QLocalSocket::readyRead, &window, receive);
+            receive();
+            if (s->state() == QLocalSocket::UnconnectedState) s->deleteLater();
         }
-        window.restore();
     });
-    window.show();
+    if (!autostart || !QSystemTrayIcon::isSystemTrayAvailable())
+        window.show();
     return app.exec();
 }
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) { return main(__argc, __argv); }
