@@ -194,18 +194,22 @@ class Assistant : public QWidget {
         files.hide();
         help.hide();
         hide();
-        petWanted = chatWanted = false;
-        chat.hide();
-        pet.hide();
+        setPetVisible(false);
     }
-    void togglePet() {
-        petWanted = !petWanted;
-        if (!petWanted) {
-            chatWanted = false;
-            chat.hide();
+    // Remember explicit user actions only. Fullscreen suppression is temporary.
+    void setPetVisible(bool visible) {
+        if (petWanted != visible) {
+            petWanted = visible;
+            prefs.setValue("auto_pet", visible);
+            prefs.sync();
+            if (settings.isVisible() && categories->currentRow() == 1 && !settingsDetail)
+                settingsPage();
         }
+        if (!visible)
+            chatWanted = false;
         refreshPet();
     }
+    void togglePet() { setPetVisible(!petWanted); }
     void placeChat() {
         auto area = QGuiApplication::screenAt(pet.geometry().center());
         auto r =
@@ -230,8 +234,8 @@ class Assistant : public QWidget {
             chat.hide();
             return;
         }
-        petWanted = chatWanted = true;
-        refreshPet();
+        chatWanted = true;
+        setPetVisible(true);
         placeChat();
         if (!blocked) {
             chat.show();
@@ -444,7 +448,9 @@ class Assistant : public QWidget {
     QListWidget *categories = nullptr;
     QScrollArea *page = nullptr;
     QVBoxLayout *rows = nullptr;
+    bool settingsDetail = false;
     void newPage(QString title, bool back = false) {
+        settingsDetail = back;
         auto old = page->takeWidget();
         if (old)
             old->deleteLater();
@@ -630,7 +636,8 @@ class Assistant : public QWidget {
         }
         case 1:
             startupChoice();
-            toggle("启动时显示桌宠", "auto_pet", true, true);
+            choiceRow("显示桌宠", {{"关闭", false}, {"开启", true}}, petWanted,
+                      [this](QJsonValue value) { setPetVisible(value.toBool()); });
             choice("桌宠大小", "character_height",
                    {{"迷你 · 220", 220}, {"小号 · 310", 310}, {"中号 · 440", 440}, {"原大 · 620", 620}});
             toggle("锁定右下角", "lock_bottom_right");
@@ -746,7 +753,7 @@ class Assistant : public QWidget {
                 tabs->addTab(view, name);
             };
             add("快速开始",
-                R"(<h2>歌词同步</h2><ol><li>将电脑和屏幕连接到同一局域网。在屏幕的设置 → 文件管理中查看本机 IP。</li><li>在主窗口输入 IP，点击连接。打开 QQ 音乐并播放歌曲。</li><li>没有歌词时，在设置 → 歌词与同步中选择 QQ 音乐的 QRC 缓存目录。分目录存放请开启搜索子目录。</li></ol><h3>时间校准</h3><p>正偏移让歌词提前，负偏移让歌词延后。点击归零恢复。语言和步长在设置中选择，修改直接生效。</p><h3>开机自启</h3><p>在「设置 → 桌宠与外观」开启后，登录 Windows 时助手会进入托盘。「启动时显示桌宠」单独控制桌宠是否出现。移动程序目录后，请在新目录重新开启。如果 Windows 禁用了启动项，请在系统的「应用 → 启动」中允许 EX-Pet。</p><h3>窗口与托盘</h3><p>关闭或最小化主窗口会保留后台同步。全部收起隐藏桌宠和对话。单击托盘恢复助手，右键可完全退出。</p>)");
+                R"(<h2>歌词同步</h2><ol><li>将电脑和屏幕连接到同一局域网。在屏幕的设置 → 文件管理中查看本机 IP。</li><li>在主窗口输入 IP，点击连接。打开 QQ 音乐并播放歌曲。</li><li>没有歌词时，在设置 → 歌词与同步中选择 QQ 音乐的 QRC 缓存目录。分目录存放请开启搜索子目录。</li></ol><h3>时间校准</h3><p>正偏移让歌词提前，负偏移让歌词延后。点击归零恢复。语言和步长在设置中选择，修改直接生效。</p><h3>开机自启</h3><p>在「设置 → 桌宠与外观」开启后，登录 Windows 时助手会进入托盘。助手会记住上次手动选择的桌宠显示状态。全屏时临时隐藏不会改变设置。移动程序目录后，请在新目录重新开启。如果 Windows 禁用了启动项，请在系统的「应用 → 启动」中允许 EX-Pet。</p><h3>窗口与托盘</h3><p>关闭或最小化主窗口会保留后台同步。全部收起隐藏桌宠和对话。单击托盘恢复助手，右键可完全退出。</p>)");
             add("桌宠与语音",
                 QString("<h2>") + petName.toHtmlEscaped() + R"(</h2><p>在对话设置填入 API Key。点击桌宠展开对话，关闭锁定右下角后可拖动角色。右键打开菜单。</p><p>主动搭话不会打开窗口。连续两次搭话无人回应，会暂缓打扰。开启「回忆相关旧对话」后，手动聊天可额外发送最多三条相关用户原话给对话服务。允许屏幕截图后，主动搭话会把当前屏幕图像发给已配置的视觉模型。关闭该选项即停止发送。免打扰开始和结束相同时不限制时段。</p><p>本机 CPU 生成日语音频。填有设备地址时向歌词屏发送台词和语音，清空地址后使用电脑扬声器。设备音量可在屏幕「设置 → 系统 → 扬声器音量」调节，单句最长 40 秒。</p>)");
             add("Wi-Fi 文件",
@@ -1161,10 +1168,28 @@ class Assistant : public QWidget {
         if ((voiceAvailable && !acceleration.endsWith("（自动）")) || cfg["model"].toString().isEmpty() ||
             !cfg.contains("active_enabled"))
             qFatal("missing engine or settings");
+        auto checkVisibility = [this](bool expected) {
+            QSettings saved("LyricsScreenTests", "SyncAssistant");
+            if (petWanted != expected || saved.value("auto_pet", !expected).toBool() != expected)
+                qFatal("desktop pet visibility not persisted");
+        };
+        if (qApp->arguments().contains("--autostart")) {
+            checkVisibility(false);
+            if (pet.isVisible() || chat.isVisible()) qFatal("hidden pet shown at login");
+            togglePet();
+        } else if (!petWanted) {
+            qFatal("desktop pet should be visible by default");
+        }
+        togglePet();
+        checkVisibility(false);
+        togglePet();
+        checkVisibility(true);
         collapse();
+        checkVisibility(false);
         receive({{"event", "reply"}, {"active", true}, {"text", "测试"}, {"emotion", "happy"}});
         if (pet.isVisible() || chat.isVisible())
             qFatal("active reply opened windows");
+        checkVisibility(false);
         adjust(1);
         if (prefs.value("offset_ms").toInt() != 100)
             qFatal("offset setting");
@@ -1177,6 +1202,7 @@ class Assistant : public QWidget {
         refreshPet();
         if (chat.isVisible() || chatWanted || !petWanted)
             qFatal("chat close changed pet state or reopened the chat");
+        checkVisibility(true);
         toggleChat(true);
         showSettings();
         for (int i = 0; i < categories->count(); i++)
@@ -1206,6 +1232,13 @@ class Assistant : public QWidget {
         selectStartup("开启", false);
         if (prefs.contains("Run/EX-Pet")) qFatal("startup entry not removed");
         startupButton("关闭");
+        for (bool visible : {false, true}) {
+            page->widget()->findChildren<QPushButton *>()[1]->click();
+            page->widget()->findChildren<QPushButton *>()[visible ? 2 : 1]->click();
+            checkVisibility(visible);
+            if (chatWanted || chat.isVisible()) qFatal("visibility change reopened chat");
+        }
+        toggleChat(true);
         page->widget()->findChildren<QPushButton *>()[2]->click();
         auto options = page->widget()->findChildren<QPushButton *>();
         if (options.size() != 5)
@@ -1240,6 +1273,9 @@ class Assistant : public QWidget {
     Assistant() : prefs(testing ? "LyricsScreenTests" : "LyricsScreen", "SyncAssistant") {
         if (testing) {
             prefs.clear();
+            // Test the default on manual launch and a previously hidden pet at login.
+            if (qApp->arguments().contains("--autostart"))
+                prefs.setValue("auto_pet", false);
             QFile::remove(root + "/.cache/native-result.txt");
         }
         mainUi();
