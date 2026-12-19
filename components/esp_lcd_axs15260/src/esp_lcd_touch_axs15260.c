@@ -54,7 +54,7 @@ struct axs15260_touch_dev {
         uint8_t swap_xy: 1;
         uint8_t mirror_x: 1;
         uint8_t mirror_y: 1;
-        uint8_t inited: 1;
+        uint8_t owns_bus: 1;
         uint8_t isr_registered: 1;
         uint8_t last_pressed: 1;
     } flags;
@@ -117,7 +117,7 @@ static esp_err_t touch_recover_locked(axs15260_touch_handle_t handle)
         gpio_set_level(handle->rst_gpio, 1);
         vTaskDelay(pdMS_TO_TICKS(110));
         ret = ESP_OK;
-    } else {
+    } else if (handle->flags.owns_bus) {
         ESP_LOGW(TAG, "⚠️ 触摸复位脚未连接，执行 I2C 总线复位恢复");
         ret = i2c_master_bus_reset(handle->i2c_bus);
         if (ret != ESP_OK) {
@@ -127,6 +127,7 @@ static esp_err_t touch_recover_locked(axs15260_touch_handle_t handle)
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 
+    // 共享总线只通过 IDF 串行化的事务重新探测，避免复位打断电量采样。
     uint8_t cmd = REG_VERSION;
     uint8_t version_buf[2] = {0};
     ret = touch_i2c_write_read(handle, &cmd, 1, version_buf, sizeof(version_buf));
@@ -248,21 +249,25 @@ esp_err_t axs15260_touch_new(const axs15260_touch_config_t *config,
     ESP_LOGI(TAG, "📡 初始化 I2C (SDA=%d, SCL=%d, 频率=%luHz)...",
              config->i2c_sda, config->i2c_scl, (unsigned long)freq);
 
-    i2c_master_bus_config_t bus_cfg = {
-        .i2c_port = config->i2c_port,
-        .sda_io_num = config->i2c_sda,
-        .scl_io_num = config->i2c_scl,
-        .clk_source = I2C_CLK_SRC_DEFAULT,
-        .glitch_ignore_cnt = 7,
-        .flags.enable_internal_pullup = true,
-    };
+    dev->i2c_bus = config->bus_handle;
+    if (!dev->i2c_bus) {
+        i2c_master_bus_config_t bus_cfg = {
+            .i2c_port = config->i2c_port,
+            .sda_io_num = config->i2c_sda,
+            .scl_io_num = config->i2c_scl,
+            .clk_source = I2C_CLK_SRC_DEFAULT,
+            .glitch_ignore_cnt = 7,
+            .flags.enable_internal_pullup = true,
+        };
 
-    ret = i2c_new_master_bus(&bus_cfg, &dev->i2c_bus);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "❌ 创建 I2C 总线失败");
-        vSemaphoreDelete(dev->lock);
-        free(dev);
-        return ret;
+        ret = i2c_new_master_bus(&bus_cfg, &dev->i2c_bus);
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "❌ 创建 I2C 总线失败");
+            vSemaphoreDelete(dev->lock);
+            free(dev);
+            return ret;
+        }
+        dev->flags.owns_bus = 1;
     }
 
     i2c_device_config_t dev_cfg = {
@@ -274,7 +279,7 @@ esp_err_t axs15260_touch_new(const axs15260_touch_config_t *config,
     ret = i2c_master_bus_add_device(dev->i2c_bus, &dev_cfg, &dev->i2c_dev);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "❌ 添加 I2C 设备失败");
-        i2c_del_master_bus(dev->i2c_bus);
+        if (dev->flags.owns_bus) i2c_del_master_bus(dev->i2c_bus);
         vSemaphoreDelete(dev->lock);
         free(dev);
         return ret;
@@ -288,17 +293,15 @@ esp_err_t axs15260_touch_new(const axs15260_touch_config_t *config,
         ESP_LOGW(TAG, "⚠️ 硬件复位失败，继续初始化");
     }
 
-    // 📖 读取固件版本验证通信
-    uint16_t version = 0;
-    ret = axs15260_touch_get_version(dev, &version);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "❌ 读取触摸固件版本失败，终止初始化: %s", esp_err_to_name(ret));
-        axs15260_touch_del(dev);
-        return ret;
+    if (!config->flags.defer_probe) {
+        uint16_t version = 0;
+        ret = axs15260_touch_get_version(dev, &version);
+        if (ret != ESP_OK) {
+            axs15260_touch_del(dev);
+            return ret;
+        }
+        ESP_LOGI(TAG, "✅ 固件版本: 0x%04X", version);
     }
-    ESP_LOGI(TAG, "✅ 固件版本: 0x%04X", version);
-
-    dev->flags.inited = 1;
     *handle = dev;
 
     ESP_LOGI(TAG, "✅ AXS15260 触摸屏驱动创建成功 (分辨率: %dx%d)", dev->x_max, dev->y_max);
@@ -330,7 +333,7 @@ esp_err_t axs15260_touch_del(axs15260_touch_handle_t handle)
     if (handle->i2c_dev) {
         i2c_master_bus_rm_device(handle->i2c_dev);
     }
-    if (handle->i2c_bus) {
+    if (handle->flags.owns_bus) {
         i2c_del_master_bus(handle->i2c_bus);
     }
 

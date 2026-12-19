@@ -91,7 +91,9 @@ typedef struct {
         uint8_t swap_xy: 1;     // 🔄 交换 X/Y 坐标
         uint8_t mirror_x: 1;    // 🔄 镜像 X 坐标
         uint8_t mirror_y: 1;    // 🔄 镜像 Y 坐标
+        uint8_t defer_probe: 1; // 调用方在启用中断前自行读取固件版本，支持延迟上电。
     } flags;
+    i2c_master_bus_handle_t bus_handle; // 可选，借用外部总线，不复位、不释放。
 } axs15260_touch_config_t;
 
 /**

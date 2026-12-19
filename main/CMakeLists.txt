@@ -1,6 +1,6 @@
 idf_component_register(
     SRCS
-        "main.cpp" "network.cpp" "battery.cpp" "display_power.cpp" "clock_service.cpp" "clock_assets.cpp"
+        "main.cpp" "board_i2c.cpp" "network.cpp" "battery.cpp" "display_power.cpp" "clock_service.cpp" "clock_assets.cpp"
         "pet_service.cpp" "../common/pet_ui.cpp"
         "storage.c" "transport.cpp" "artwork_transfer.cpp"
         "pet_playback.cpp" "pet_codec.cpp" "music_transfer.cpp" "axs15260_6_2in_lcd.c"

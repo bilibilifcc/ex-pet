@@ -8,6 +8,7 @@
 #include "app_manager.h"
 #include "display_power.h"
 #include "battery.h"
+#include "board_i2c.h"
 #include "clock_service.h"
 #include "clock_assets.h"
 #include "pet_playback.h"
@@ -18,7 +19,7 @@
 
 extern "C" void app_main(void) {
     const auto *pd = &lcd_panel_axs15260_6_2in;
-    const lcd_touch_pins_t touch = {GPIO_NUM_28, GPIO_NUM_29, GPIO_NUM_27, GPIO_NUM_26};
+    const lcd_touch_pins_t touch = {BOARD_I2C_SDA, BOARD_I2C_SCL, GPIO_NUM_27, GPIO_NUM_26};
     esp_lcd_panel_handle_t panel = nullptr, control = nullptr;
     esp_lcd_panel_io_handle_t io = nullptr;
     ESP_ERROR_CHECK(pd->lcd_init(GPIO_NUM_26, GPIO_NUM_30, &touch, &panel, &control, &io));
