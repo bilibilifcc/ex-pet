@@ -939,7 +939,6 @@ class Assistant : public QWidget {
         closeChat->setFixedSize(30, 30);
         closeChat->setToolTip("关闭对话");
         closeChat->setAccessibleName("关闭对话");
-        closeChat->setAutoDefault(false);
         bar->addWidget(closeChat);
         history->document()->setMaximumBlockCount(120);
         layout->addWidget(history);
@@ -968,6 +967,10 @@ class Assistant : public QWidget {
             "primary");
         connect(input, &QLineEdit::returnPressed, submit, &QPushButton::click);
         composer->addWidget(submit);
+        // QLineEdit emits returnPressed and lets the dialog process the same key.
+        // No chat button should become the dialog's implicit Enter action.
+        for (auto *b : chat.findChildren<QPushButton *>())
+            b->setAutoDefault(false);
         connect(&chat, &QDialog::rejected, this, [this] { chatWanted = false; });
         pet.clicked = [this] { toggleChat(); };
         pet.context = [this] { menu.popup(QCursor::pos()); };
@@ -1185,6 +1188,43 @@ class Assistant : public QWidget {
             send("testVoice", {{"text", phrase}});
         });
     }
+    bool testChatEnter() {
+        // Exercise the actual dialog's key propagation without sending a network request.
+        auto service = std::move(backend);
+        const bool savedKey = hasKey;
+        hasKey = true;
+        QStringList clicks;
+        QObject scope;
+        for (auto *b : chat.findChildren<QPushButton *>())
+            connect(b, &QPushButton::clicked, &scope, [&, b] { clicks << b->text(); });
+        auto press = [&](int key) {
+            QKeyEvent event(QEvent::KeyPress, key, key == Qt::Key_Enter ? Qt::KeypadModifier : Qt::NoModifier, "\r");
+            QApplication::sendEvent(input, &event);
+        };
+        input->setText("测试回车发送");
+        press(Qt::Key_Return);
+        const bool sent = input->text().isEmpty() && !submit->isEnabled() && clicks == QStringList{"发送"};
+        input->setText("下一条");
+        press(Qt::Key_Return);
+        const bool pending = input->text() == "下一条" && clicks.size() == 1;
+        submit->setEnabled(true);
+        press(Qt::Key_Enter);
+        const bool keypad = input->text().isEmpty() && !submit->isEnabled() && clicks == QStringList{"发送","发送"};
+        submit->setEnabled(true);
+        const auto before = history->toPlainText();
+        press(Qt::Key_Return);
+        const bool empty = history->toPlainText() == before && !clicks.contains("回放");
+        clicks.clear();
+        for (auto *b : chat.findChildren<QPushButton *>()) {
+            if (b->text() == "回放") {
+                b->click();
+                break;
+            }
+        }
+        hasKey = savedKey;
+        backend = std::move(service);
+        return sent && pending && keypad && empty && clicks == QStringList{"回放"};
+    }
     void selfTest() {
         if (chat.windowTitle() != petName || !windowTitle().startsWith(petName))
             qFatal("character name mismatch");
@@ -1234,6 +1274,10 @@ class Assistant : public QWidget {
         toggleChat(true);
         if (GetWindowLongPtrW(reinterpret_cast<HWND>(chat.winId()), GWL_STYLE) & WS_CAPTION)
             qFatal("chat has a native caption");
+        if (!testChatEnter()) {
+            QTimer::singleShot(0, this, [] { QCoreApplication::exit(2); });
+            return;
+        }
         chat.findChild<QPushButton *>("chatClose")->click();
         refreshPet();
         if (chat.isVisible() || chatWanted || !petWanted)
