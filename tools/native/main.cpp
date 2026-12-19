@@ -150,6 +150,7 @@ class Assistant : public QWidget {
     QPushButton *linkButton, *submit;
     QLineEdit *address = new QLineEdit, *input = new QLineEdit;
     QTextBrowser *history = new QTextBrowser;
+    QPushButton *logButton = nullptr;
     QPlainTextEdit *log = new QPlainTextEdit;
     QString emotion = "neutral";
     QPixmap picture;
@@ -299,9 +300,16 @@ class Assistant : public QWidget {
             chat.show();
         }
     }
+    void updateLogVisibility() {
+        const bool enabled = cfg.value("debug_enabled").toBool();
+        logButton->setVisible(enabled);
+        if (!enabled) log->hide();
+    }
     void setPet(QString name, QJsonValue v) {
         cfg[name] = v;
         send("set", {{"name", name}, {"value", v}});
+        if (name == "debug_enabled")
+            updateLogVisibility();
         if (name == "character_height" || name == "lock_bottom_right")
             character(false);
         if (name == "follow_device_palette" || name == "theme_mode" || name == "accent_color")
@@ -359,6 +367,21 @@ class Assistant : public QWidget {
         )")
                                 .arg(ink, bg, card, edge, muted, accent, currentInk, contrast, control));
     }
+    void showStatus(const QString &message) {
+        const auto text = status->fontMetrics().elidedText(message.simplified(), Qt::ElideRight, 190);
+        status->setText(text);
+        status->setToolTip(text == message ? QString() : message);
+    }
+    void connectionStatus(const QString &code, const QString &message) {
+        if (code == "connected")
+            showStatus("已连接");
+        else if (code == "connecting")
+            showStatus("连接中");
+        else if (code == "idle")
+            showStatus("未连接");
+        else
+            showStatus(message);
+    }
     void mainUi() {
         setWindowTitle(petName + " · EX桌宠");
         setObjectName("home");
@@ -372,6 +395,8 @@ class Assistant : public QWidget {
         icon->setPixmap(qApp->windowIcon().pixmap(38));
         header->addWidget(icon);
         header->addWidget(label(petName, "title"));
+        status->setWordWrap(false);
+        header->addWidget(status);
         header->addStretch();
         header->addWidget(button("设置", [this] { showSettings(); }));
         header->addWidget(button("帮助", [this] { showHelp(); }));
@@ -430,10 +455,9 @@ class Assistant : public QWidget {
         controls->addWidget(button("显示 / 隐藏桌宠", [this] { togglePet(); }));
         controls->addWidget(button(
             "桌宠对话", [this] { toggleChat(true); }, "primary"));
-        auto footer = new QHBoxLayout;
-        box->addLayout(footer);
-        footer->addWidget(status, 1);
-        footer->addWidget(button("日志", [this] { log->setVisible(!log->isVisible()); }));
+        logButton = button("日志", [this] { log->setVisible(!log->isVisible()); });
+        box->addWidget(logButton, 0, Qt::AlignRight);
+        logButton->hide();
         log->setMaximumBlockCount(150);
         log->setReadOnly(true);
         log->setFixedHeight(105);
@@ -986,6 +1010,7 @@ class Assistant : public QWidget {
         auto event = m["event"].toString(), msg = errorText(m["message"].toString());
         if (event == "init") {
             cfg = m["settings"].toObject();
+            updateLogVisibility();
             initialized = true;
             voiceAvailable = m["voiceAvailable"].toBool();
             acceleration = m["cpu"].toString();
@@ -1031,7 +1056,7 @@ class Assistant : public QWidget {
             if (settings.isVisible())
                 settingsPage();
         } else if (event == "connection") {
-            status->setText(msg);
+            connectionStatus(m["code"].toString(), msg);
         } else if (event == "log") {
             log->appendPlainText(QTime::currentTime().toString("hh:mm:ss ") + msg);
         } else if (event == "media") {
@@ -1108,7 +1133,7 @@ class Assistant : public QWidget {
         else if (event == "error") {
             if (pin && !pin->isEnabled())
                 fileBusy(false, msg);
-            status->setText(msg);
+            showStatus(msg);
             log->appendPlainText(msg);
             chatStatus->setText(msg);
             chatStatus->show();
@@ -1170,6 +1195,17 @@ class Assistant : public QWidget {
             qFatal("offset setting");
         adjust(0);
         showMain();
+        connectionStatus("connected", "已连接 ws://127.0.0.1/ws · 正在同步");
+        if (status->text() != "已连接" || !status->toolTip().isEmpty() || status->y() >= address->y())
+            qFatal("unexpected connection header");
+        connectionStatus("idle", "等待连接屏幕");
+        if (logButton->isVisible() || log->isVisible()) qFatal("log visible by default");
+        setPet("debug_enabled", true);
+        if (!logButton->isVisible() || log->isVisible()) qFatal("log toggle missing");
+        logButton->click();
+        if (!log->isVisible()) qFatal("log did not expand");
+        setPet("debug_enabled", false);
+        if (logButton->isVisible() || log->isVisible()) qFatal("disabled log still visible");
         toggleChat(true);
         if (GetWindowLongPtrW(reinterpret_cast<HWND>(chat.winId()), GWL_STYLE) & WS_CAPTION)
             qFatal("chat has a native caption");
