@@ -37,8 +37,8 @@ static void position_lyrics() {
     const int centers[] = {94, 158, 222, 286, 350};
     const int paired_top[] = {0, 80, 176, 300, 0};
     for (int i = 0; i < 5; ++i) {
-        const lv_font_t *font = i == 2 ? (bilingual ? font_body : font_lyric) : (bilingual ? font_small : font_body);
-        const lv_font_t *translation_font = i == 2 ? font_lyric : font_body;
+        const lv_font_t *font = i == 2 ? font_lyric : font_body;
+        const lv_font_t *translation_font = i == 2 ? font_body : font_small;
         auto *object = i == 2 ? current_viewport : lyric_labels[i];
         lv_obj_set_style_text_font(lyric_labels[i], font, 0);
         lv_obj_set_height(lyric_labels[i], font->line_height + 4);
@@ -136,11 +136,7 @@ static std::string clock_text(int ms) {
 
 static int text_width(const std::string &text) {
     lv_point_t size;
-    const lv_font_t *font = font_lyric;
-#ifdef LYRICS_BILINGUAL
-    if (bilingual) font = font_body;
-#endif
-    lv_text_get_size(&size, text.c_str(), font, 0, 6, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&size, text.c_str(), font_lyric, 0, 6, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     return size.x;
 }
 
