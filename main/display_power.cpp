@@ -21,6 +21,7 @@ DisplayPowerState view;
 QueueHandle_t requests;
 TaskHandle_t task;
 std::atomic<uint32_t> activity_ms{0};
+std::atomic<bool> timing_active{false};
 std::atomic<bool> dimmed{false}, screen_off{false};
 void (*display_visibility)(bool);
 uint32_t now_ms() { return uint32_t(esp_timer_get_time() / 1000); }
@@ -63,8 +64,9 @@ void worker(void *) {
         }
         BatteryState power;
         const bool powered = settings.awake_on_usb && battery_snapshot(power) && power.available && power.usb_power;
-        if (held && !powered) activity_ms.store(now_ms());
-        held = powered;
+        const bool awake = powered || timing_active.load();
+        if (held && !awake) activity_ms.store(now_ms());
+        held = awake;
         const auto last = activity_ms.load();
         const uint32_t idle = held ? 0 : now_ms() - last;
         const bool off = settings.off_seconds && idle >= settings.off_seconds * 1000;
@@ -100,6 +102,10 @@ void worker(void *) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
     }
 }
+}
+
+void display_power_timing_active(bool active) {
+    if (timing_active.exchange(active) != active && task) xTaskNotifyGive(task);
 }
 
 esp_err_t display_power_start(gpio_num_t backlight, void (*visibility)(bool)) {

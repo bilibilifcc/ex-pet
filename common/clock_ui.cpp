@@ -1,16 +1,19 @@
 #include "app_theme.h"
 #include "clock_ui.h"
+#include "digital_display.h"
 #include "lyrics_ui.h"
 #include <cstdio>
 #include <ctime>
+#ifndef _WIN32
 #include <sys/time.h>
+#endif
 #include <algorithm>
 
 namespace {
 lv_timer_t *refresh_timer;
 constexpr auto bg = app_theme::background, fg = app_theme::foreground, accent = app_theme::accent, muted = app_theme::muted;
 lv_obj_t *root, *content, *date_label, *seconds_label, *time_label;
-lv_obj_t *segments[4][7];
+DigitalDisplay digits;
 lv_obj_t *nixie_tubes[8], *nixie_notice;
 int nixie_values[8];
 constexpr int dot_value = 10;
@@ -65,29 +68,14 @@ void render_minimal(const tm &local, bool ready) {
 }
 
 void build_digital() {
-    const int x[] = {290, 458, 682, 850};
-    // a,b,c,d,e,f,g：两条竖段间的空隙防止相邻笔画粘连。
-    const int geometry[7][4] = {{17,0,106,14},{126,17,14,94},{126,127,14,94},
-        {17,224,106,14},{0,127,14,94},{0,17,14,94},{17,112,106,14}};
-    for (int digit = 0; digit < 4; ++digit)
-        for (int part = 0; part < 7; ++part)
-            segments[digit][part] = shape(x[digit] + geometry[part][0], 108 + geometry[part][1],
-                geometry[part][2], geometry[part][3], 0x223941, 5);
-    shape(633, 174, 14, 14, accent, 4);
-    shape(633, 264, 14, 14, accent, 4);
+    digits.build(content, 108);
     date_label = label("", 80, 380, 850, body_font, muted);
     seconds_label = label("-- SEC", 1030, 380, 190, body_font, accent);
     lv_obj_set_style_text_align(seconds_label, LV_TEXT_ALIGN_RIGHT, 0);
 }
 
 void render_digital(const tm &local, bool ready) {
-    static const uint8_t masks[] = {0x3F,0x06,0x5B,0x4F,0x66,0x6D,0x7D,0x07,0x7F,0x6F};
-    int values[] = {local.tm_hour / 10, local.tm_hour % 10, local.tm_min / 10, local.tm_min % 10};
-    for (int digit = 0; digit < 4; ++digit) {
-        uint8_t mask = ready ? masks[values[digit]] : 0x40;
-        for (int part = 0; part < 7; ++part)
-            lv_obj_set_style_bg_color(segments[digit][part], lv_color_hex(mask & (1 << part) ? accent : 0x223941), 0);
-    }
+    digits.show(local.tm_hour, local.tm_min, DigitalDisplay::mint, ready);
 }
 
 void build_nixie() {
@@ -194,16 +182,27 @@ const Renderer &renderer() {
 void update(lv_timer_t *) {
     if (lv_screen_active() != root) return;
     if (selected == ClockStyle::Nixie && render_worldline()) return;
+#ifdef _WIN32
+    timespec wall{};
+    timespec_get(&wall, TIME_UTC);
+    unsigned millis = unsigned(wall.tv_nsec / 1000000);
+#else
     timeval wall{};
     gettimeofday(&wall, nullptr);
-    if (refresh_timer) lv_timer_set_period(refresh_timer, std::max(20U, 1000U - unsigned(wall.tv_usec / 1000)));
+    unsigned millis = unsigned(wall.tv_usec / 1000);
+#endif
+    if (refresh_timer) lv_timer_set_period(refresh_timer, std::max(20U, 1000U - millis));
     time_t now = wall.tv_sec;
     bool ready = source.time_ready && source.time_ready();
     if (now == last_second && ready == last_ready) return;
     last_second = now;
     last_ready = ready;
     tm local = {};
+#ifdef _WIN32
+    if (ready && localtime_s(&local, &now) != 0) ready = false;
+#else
     if (ready && !localtime_r(&now, &local)) ready = false;
+#endif
     renderer().render(local, ready);
     if (selected == ClockStyle::Nixie) return;
     char seconds[24], date[128];
@@ -232,7 +231,7 @@ void clock_ui_set_style(ClockStyle style) {
     selected = clock_style_valid(style) ? style : ClockStyle::Minimal;
     lv_obj_clean(content);
     date_label = seconds_label = time_label = nullptr;
-    lv_obj_set_style_bg_color(root, lv_color_hex(selected == ClockStyle::Nixie ? 0x000000 : bg), 0);
+    lv_obj_set_style_bg_color(root, lv_color_hex(selected == ClockStyle::Minimal ? bg : 0x000000), 0);
     renderer().build();
     last_second = -1;
     update(nullptr);
