@@ -7,6 +7,7 @@
 #include "app_ui.h"
 #include "app_manager.h"
 #include "display_power.h"
+#include "timing_service.h"
 #include "battery.h"
 #include "board_i2c.h"
 #include "clock_service.h"
@@ -57,6 +58,7 @@ extern "C" void app_main(void) {
         medium = storage_load_font("lyrics_medium.ttf", &medium_size);
         nixie_assets = clock_assets_load();
     }
+    timing_service_start();
     bool ready = false;
     lvgl_port_lock(0);
     if (regular && medium) ready = lyrics_ui_create(regular, regular_size, medium, medium_size);

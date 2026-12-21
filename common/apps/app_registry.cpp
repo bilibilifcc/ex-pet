@@ -1,5 +1,6 @@
 #include "app_registry.h"
 #include "settings_app.h"
+#include "timing_app.h"
 #include "lyrics_ui.h"
 #include "pet_ui.h"
 
@@ -20,6 +21,8 @@ const AppDefinition definitions[] = {
         clock, clock_ui_enter, clock_ui_leave},
     {"settings", "设置", "Settings", AppIcon::Settings, "Wi-Fi / 时钟 / 文件", "Wi-Fi / Clock / Files",
         settings, settings_app_enter, settings_app_leave},
+    {"timing", "TIMING", "TIMING", AppIcon::Timing, "番茄钟 / 定时器 / 秒表", "Focus / Timer / Stopwatch",
+        timing_app_create, timing_app_enter, timing_app_leave},
 };
 } // namespace
 

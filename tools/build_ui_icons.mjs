@@ -13,6 +13,7 @@ mkdirSync(source, {recursive:true}); mkdirSync(generated, {recursive:true});
 const definitions = [
   ['Settings', 'Setting', [28,64]], ['Lyrics', 'TextMessage', [64]],
   ['Pet', 'SmilingFace', [64]], ['Music', 'Music', [64]], ['Clock', 'Time', [28,64]],
+  ['Timing', 'Stopwatch', [64]],
   ['Wifi', 'Wifi', [24,28]], ['WifiOff', 'CloseWifi', [24]],
   ['Usb', 'Usb', [28]], ['Charge', 'Lightning', [12]], ['Battery', 'BatteryCharge', [28]],
 ];
