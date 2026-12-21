@@ -3,6 +3,7 @@
 #include <winhttp.h>
 #include "lyrics_ui.h"
 #include "artwork.h"
+#include "snapshot.h"
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -94,20 +95,6 @@ static void network_worker(unsigned short port) {
 static std::vector<unsigned char> read_file(const std::filesystem::path &path) {
     std::ifstream file(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(file), {}};
-}
-static bool snapshot(const std::filesystem::path &path) {
-    auto *buffer = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_ARGB8888);
-    if (!buffer) return false;
-    BITMAPFILEHEADER file = {};
-    BITMAPINFOHEADER info = {};
-    info.biSize = sizeof(info); info.biWidth = buffer->header.w; info.biHeight = -(LONG)buffer->header.h;
-    info.biPlanes = 1; info.biBitCount = 32; info.biSizeImage = info.biWidth * buffer->header.h * 4;
-    file.bfType = 0x4d42; file.bfOffBits = sizeof(file) + sizeof(info); file.bfSize = file.bfOffBits + info.biSizeImage;
-    std::ofstream out(path, std::ios::binary);
-    out.write((char *)&file, sizeof(file)); out.write((char *)&info, sizeof(info));
-    for (uint32_t y = 0; y < buffer->header.h; ++y) out.write((char *)buffer->data + y * buffer->header.stride, buffer->header.w * 4);
-    lv_draw_buf_destroy(buffer);
-    return out.good();
 }
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
