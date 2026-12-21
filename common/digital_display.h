@@ -6,8 +6,10 @@ class DigitalDisplay {
     lv_obj_t *segments[4][7]{}, *dots[2]{};
     uint8_t previous[4]{};
     uint32_t lit = 0;
+    const uint32_t unlit;
 public:
     static constexpr uint32_t mint = 0x72FFB0;
+    explicit DigitalDisplay(uint32_t off_color = 0x101513) : unlit(off_color) {}
     void build(lv_obj_t *parent, int top, int height = 238) {
         constexpr int x[] = {0, 168, 392, 560};
         constexpr int parts[][4] = {{17,0,106,14},{126,17,14,94},{126,127,14,94},
@@ -30,6 +32,10 @@ public:
         lit = 0;
     }
 
+    void set_colon_visible(bool visible) {
+        for (auto *dot : dots) lv_obj_set_flag(dot, LV_OBJ_FLAG_HIDDEN, !visible);
+    }
+
     void show(int left, int right, uint32_t color, bool ready = true) {
         static constexpr uint8_t masks[] = {0x3F,0x06,0x5B,0x4F,0x66,0x6D,0x7D,0x07,0x7F,0x6F};
         const int values[] = {left / 10, left % 10, right / 10, right % 10};
@@ -39,7 +45,7 @@ public:
             const uint8_t mask = ready ? masks[values[d]] : 0x40;
             if (previous[d] == mask && lit == color) continue;
             for (int i = 0; i < 7; ++i)
-                lv_obj_set_style_bg_color(segments[d][i], lv_color_hex(mask & (1 << i) ? color : 0x101513), 0);
+                lv_obj_set_style_bg_color(segments[d][i], lv_color_hex(mask & (1 << i) ? color : unlit), 0);
             previous[d] = mask;
         }
         lit = color;

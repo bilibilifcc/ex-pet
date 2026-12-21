@@ -1,4 +1,3 @@
-#include "app_theme.h"
 #include "clock_ui.h"
 #include "digital_display.h"
 #include "lyrics_ui.h"
@@ -11,9 +10,9 @@
 
 namespace {
 lv_timer_t *refresh_timer;
-constexpr auto bg = app_theme::background, fg = app_theme::foreground, accent = app_theme::accent, muted = app_theme::muted;
+constexpr uint32_t bg = 0x050807, fg = 0xF8FFFB, accent = 0x93FFC1, muted = 0xBDCEC7;
 lv_obj_t *root, *content, *date_label, *seconds_label, *time_label;
-DigitalDisplay digits;
+DigitalDisplay digits{0x070C09};
 lv_obj_t *nixie_tubes[8], *nixie_notice;
 int nixie_values[8];
 constexpr int dot_value = 10;
@@ -65,17 +64,17 @@ void render_minimal(const tm &local, bool ready) {
     if (ready) snprintf(text, sizeof(text), "%02d:%02d", local.tm_hour, local.tm_min);
     else snprintf(text, sizeof(text), "--:--");
     lv_label_set_text(time_label, text);
+    if (ready) lv_label_set_text_fmt(seconds_label, "%02d", local.tm_sec);
+    else lv_label_set_text(seconds_label, "--");
 }
 
 void build_digital() {
     digits.build(content, 108);
     date_label = label("", 80, 380, 850, body_font, muted);
-    seconds_label = label("-- SEC", 1030, 380, 190, body_font, accent);
-    lv_obj_set_style_text_align(seconds_label, LV_TEXT_ALIGN_RIGHT, 0);
 }
 
 void render_digital(const tm &local, bool ready) {
-    digits.show(local.tm_hour, local.tm_min, DigitalDisplay::mint, ready);
+    digits.show(local.tm_hour, local.tm_min, accent, ready);
 }
 
 void build_nixie() {
@@ -170,7 +169,7 @@ void render_nixie(const tm &local, bool ready) {
 struct Renderer { ClockStyleInfo info; void (*build)(); void (*render)(const tm &, bool); };
 const Renderer registry[] = {
     {{ClockStyle::Minimal, "极简数字", "Minimal", "大号数字，日期与星期分栏显示", "Large time with a separate date column"}, build_minimal, render_minimal},
-    {{ClockStyle::Digital, "数码管", "Digital", "绿色七段数码管，独立显示秒钟", "Mint seven-segment digits with seconds"}, build_digital, render_digital},
+    {{ClockStyle::Digital, "数码管", "Digital", "绿色七段数码管，冒号每秒闪烁一次", "Mint digits with a blinking colon"}, build_digital, render_digital},
     {{ClockStyle::Nixie, "辉光管", "Nixie", "黑底玻璃管，时.分.秒", "Glass tubes on black, HH.MM.SS"}, build_nixie, render_nixie}
 };
 
@@ -191,7 +190,13 @@ void update(lv_timer_t *) {
     gettimeofday(&wall, nullptr);
     unsigned millis = unsigned(wall.tv_usec / 1000);
 #endif
-    if (refresh_timer) lv_timer_set_period(refresh_timer, std::max(20U, 1000U - millis));
+    // Align both edges to wall time so late frames and NTP corrections do not accumulate drift.
+    unsigned delay = 1000U - millis;
+    if (selected == ClockStyle::Digital) {
+        digits.set_colon_visible(millis < 500);
+        delay = 500U - millis % 500U;
+    }
+    if (refresh_timer) lv_timer_set_period(refresh_timer, std::max(1U, delay));
     time_t now = wall.tv_sec;
     bool ready = source.time_ready && source.time_ready();
     if (now == last_second && ready == last_ready) return;
@@ -205,19 +210,16 @@ void update(lv_timer_t *) {
 #endif
     renderer().render(local, ready);
     if (selected == ClockStyle::Nixie) return;
-    char seconds[24], date[128];
+    char date[128];
     if (ready) {
-        snprintf(seconds, sizeof(seconds), selected == ClockStyle::Digital ? "%02d SEC" : "%02d", local.tm_sec);
         static const char *cn[] = {"星期日","星期一","星期二","星期三","星期四","星期五","星期六"};
         static const char *en[] = {"Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"};
         if (selected == ClockStyle::Minimal)
             snprintf(date, sizeof(date), "%s\n\n%02d / %02d\n\n%d", localized ? cn[local.tm_wday] : en[local.tm_wday], local.tm_mon + 1, local.tm_mday, local.tm_year + 1900);
         else snprintf(date, sizeof(date), "%d.%02d.%02d  /  %s", local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, localized ? cn[local.tm_wday] : en[local.tm_wday]);
     } else {
-        snprintf(seconds, sizeof(seconds), selected == ClockStyle::Digital ? "-- SEC" : "--");
         snprintf(date, sizeof(date), "%s", tr("等待联网校时", "Waiting for network time"));
     }
-    lv_label_set_text(seconds_label, seconds);
     lv_label_set_text(date_label, date);
 }
 } // namespace

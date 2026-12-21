@@ -3,7 +3,9 @@
 #include "apps/timing_app.h"
 #include "lyrics_ui.h"
 #include "clock_ui.h"
+#include <chrono>
 #include <cstdio>
+#include <thread>
 #include <cstring>
 #include <iterator>
 #include <vector>
@@ -167,15 +169,46 @@ int main(int argc, char **argv) {
     tap(464, 365);
     drag(5, 211, 196, 222);
     CHECK(lv_screen_active() == home);
-    if (capture) {
-        ClockUiConfig cfg;
-        cfg.initial = ClockStyle::Digital;
-        cfg.time_ready = [] { return true; };
-        clock_ui_create(cfg);
-        lv_screen_load(clock_ui_screen());
-        clock_ui_enter();
-        step(100);
-        snap("clock");
+    ClockUiConfig cfg;
+    cfg.initial = ClockStyle::Digital;
+    cfg.time_ready = [] { return true; };
+    cfg.font_data = regular.data();
+    cfg.font_size = regular.size();
+    clock_ui_create(cfg);
+    lv_screen_load(clock_ui_screen());
+    clock_ui_enter();
+    lv_obj_update_layout(clock_ui_screen());
+    auto *face = lv_obj_get_child(clock_ui_screen(), 0);
+    CHECK(lv_obj_get_child_count_by_type(face, &lv_label_class) == 1); // date only
+    lv_obj_t *dots[2]{};
+    unsigned count = 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(face); ++i) {
+        auto *part = lv_obj_get_child(face, i);
+        if (lv_obj_get_width(part) == lv_obj_get_height(part) && count < 2)
+            dots[count++] = part;
     }
+    CHECK(count == 2);
+    // Firmware samples wall time, so advance LVGL in real time for this check.
+    using namespace std::chrono;
+    const auto start = steady_clock::now();
+    const auto tick = now;
+    bool seen_on = false, seen_off = false;
+    while (steady_clock::now() - start < seconds(2) && !(seen_on && seen_off)) {
+        std::this_thread::sleep_for(milliseconds(15));
+        now = tick + uint32_t(duration_cast<milliseconds>(steady_clock::now() - start).count());
+        lv_timer_handler();
+        timespec wall{};
+        timespec_get(&wall, TIME_UTC);
+        const auto ms = wall.tv_nsec / 1000000;
+        if (ms % 500 < 100 || ms % 500 > 400) continue;
+        for (auto *dot : dots) CHECK(lv_obj_has_flag(dot, LV_OBJ_FLAG_HIDDEN) == (ms >= 500));
+        if (ms < 500 && !seen_on) { seen_on = true; snap("clock"); }
+        if (ms >= 500 && !seen_off) { seen_off = true; snap("clock-off"); }
+    }
+    CHECK(seen_on && seen_off);
+    clock_ui_set_style(ClockStyle::Minimal);
+    CHECK(lv_obj_get_child_count_by_type(face, &lv_label_class) == 3);
+    snap("minimal");
+    clock_ui_leave();
     return 0;
 }
