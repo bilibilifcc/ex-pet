@@ -1,4 +1,7 @@
 #include "bulk_wire.h"
+#include "wallpaper.h"
+#include <QImageReader>
+#include <QPainter>
 #include "link.h"
 #include <zlib.h>
 #include <QNetworkProxy>
@@ -175,6 +178,36 @@ void validName(QString name) {
         name.endsWith(' ') || name.contains(QRegularExpression(R"([\x00-\x1f/\\:*?"<>|])")))
         throw QString("文件名不受支持：") + name;
 }
+QString prepareWallpaper(const QString &source, const QTemporaryDir &cache) {
+    const QString name = QFileInfo(source).completeBaseName() + ".bmp";
+    validName(name);
+    QImageReader reader(source);
+    reader.setAutoTransform(true);
+    const QSize size = reader.size();
+    if (!size.isValid() || qint64(size.width()) * size.height() > 64000000)
+        throw QString("壁纸无法读取或超过 6400 万像素：") + name;
+    const auto image = reader.read();
+    if (image.isNull())
+        throw QString("壁纸解码失败：") + name;
+
+    // Crop before scaling to bound memory even for very tall or wide images.
+    QImage result(wallpaper::width, wallpaper::height, QImage::Format_RGB32);
+    result.fill(0x10182E);
+    const auto cropSize = result.size().scaled(image.size(), Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
+    QRect crop(QPoint(), cropSize);
+    crop.moveCenter(image.rect().center());
+    QPainter painter(&result);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.drawImage(result.rect(), image, crop);
+    painter.end();
+
+    QFile file(cache.filePath(name));
+    if (!cache.isValid() || !file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        throw QString("壁纸重名或无法创建临时文件：") + name;
+    if (!result.save(&file, "BMP") || !file.flush() || file.size() != wallpaper::bmp_size)
+        throw QString("壁纸转换失败：") + name;
+    return file.fileName();
+}
 QStringList collect(Array paths, bool music) {
     QStringList all;
     QSet<QString> names, seen;
@@ -265,7 +298,9 @@ Json manage(QString address, Json req, Stop stop, Notify notify) {
         for (auto &path : paths) {
             if (stop())
                 throw QString("已取消");
-            if (names.contains(path)) {
+            if (folder == "wallpapers") {
+                path = prepareWallpaper(path, cache);
+            } else if (names.contains(path)) {
                 QString name =
                     req["targets"].toObject().value(path).toString(names.value(path).toString()).trimmed();
                 name.remove(QRegularExpression("\\.(wav|mp3)$", QRegularExpression::CaseInsensitiveOption));

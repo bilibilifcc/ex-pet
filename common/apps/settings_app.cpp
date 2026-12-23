@@ -1,4 +1,5 @@
 #include "file_access.h"
+#include "wallpaper.h"
 #include "monochrome_theme.h"
 #include "app_icons.h"
 #include "settings_app.h"
@@ -48,7 +49,9 @@ lv_obj_t *restart_button, *shutdown_button, *power_note;
 void power_status();
 lv_obj_t *battery_voltage, *battery_percent, *battery_status, *battery_usb;
 lv_obj_t *battery_current, *battery_input, *battery_choice, *battery_note;
-enum class Choice { Dim, Off, Power, Charge };
+enum class Choice { Dim, Off, Power, Charge, Wallpaper };
+lv_obj_t *wallpaper_choice;
+std::vector<std::string> wallpaper_keys;
 Choice editing;
 void open_choice(lv_event_t *event);
 void battery_status_update();
@@ -205,8 +208,31 @@ void toggle_file_access(lv_event_t *) {
     file_access::toggle();
     storage_status(nullptr);
 }
+std::string wallpaper_name(const std::string &key) {
+    for (auto &preset : wallpaper::presets)
+        if (key == preset.key) return tr(preset.cn, preset.en);
+    return key;
+}
+void wallpaper_status() {
+    using wallpaper::Status;
+    const auto &state = wallpaper::state();
+    const auto status = state.status;
+    enable(wallpaper_choice, status != Status::Unavailable && status != Status::Loading);
+    std::string value;
+    switch (status) {
+        case Status::Unavailable: value = "--"; break;
+        case Status::Loading: value = tr("加载中…", "Loading..."); break;
+        case Status::ReadFailed: value = tr("加载失败，请重选", "Load failed, retry"); break;
+        case Status::SaveFailed: value = tr("已应用，保存失败", "Applied, save failed"); break;
+        case Status::Ready: value = wallpaper_name(state.current); break;
+    }
+    if (status != Status::Unavailable && status != Status::Loading) value += "  " LV_SYMBOL_RIGHT;
+    lv_label_set_text(lv_obj_get_child(wallpaper_choice, 1), value.c_str());
+}
 void display_status() {
-    if (section != Section::Display || !display_actions.snapshot) return;
+    if (section != Section::Display) return;
+    wallpaper_status();
+    if (!display_actions.snapshot) return;
     DisplayPowerState state;
     if (!display_actions.snapshot(state)) return;
     enable(brightness_slider, state.ready); enable(dim_choice, state.ready); enable(off_choice, state.ready); enable(usb_choice, state.ready);
@@ -334,6 +360,11 @@ void inspect_clock(lv_event_t *event) {
 void select_option(lv_event_t *event) {
     const unsigned value = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
     show_primary();
+    if (editing == Choice::Wallpaper) {
+        if (value < wallpaper_keys.size()) wallpaper::select(wallpaper_keys[value]);
+        wallpaper_status();
+        return;
+    }
     if (editing == Choice::Charge) {
         if (!battery_actions.configure || !battery_actions.configure(value))
             lv_label_set_text(battery_note, tr("设置未提交，请稍后重试", "Please retry shortly"));
@@ -358,7 +389,17 @@ void open_choice(lv_event_t *event) {
         if (selected) { row_mark(row, LV_SYMBOL_OK); selected_y = y; }
         y += 68;
     };
-    if (editing == Choice::Charge) {
+    if (editing == Choice::Wallpaper) {
+        const auto &state = wallpaper::state();
+        // Keep row IDs stable if a Wi-Fi upload completes while this list is open.
+        wallpaper_keys.clear();
+        for (auto &preset : wallpaper::presets) wallpaper_keys.push_back(preset.key);
+        wallpaper_keys.insert(wallpaper_keys.end(), state.files.begin(), state.files.end());
+        for (size_t i = 0; i < wallpaper_keys.size(); ++i) {
+            const auto &key = wallpaper_keys[i];
+            option(i, wallpaper_name(key), key == state.current);
+        }
+    } else if (editing == Choice::Charge) {
         BatteryState state;
         if (!battery_actions.snapshot || !battery_actions.snapshot(state) || !state.available || !state.present || state.applying) return;
         for (int m : battery_charge_steps) option(m, std::to_string(m) + " mA", m == state.charge_milliamps);
@@ -625,10 +666,13 @@ lv_obj_t *settings_app_create(const AppServices &services) {
     lv_obj_set_style_bg_color(brightness_slider, lv_color_hex(accent), LV_PART_KNOB);
     lv_obj_add_event_cb(brightness_slider, display_changed, LV_EVENT_ALL, nullptr);
     scroll_page(display_page);
-    dim_choice = choice_row(display_page, tr("自动降低亮度", "Dim after"), 172, Choice::Dim);
-    off_choice = choice_row(display_page, tr("自动熄背光", "Backlight off"), 240, Choice::Off);
-    usb_choice = choice_row(display_page, tr("外接电源时保持常亮", "Keep awake on USB power"), 308, Choice::Power);
-    display_note = text(display_page, "", 44, 394, 874, body, muted);
+    wallpaper_choice = choice_row(display_page, tr("首页壁纸", "Wallpaper"), 172, Choice::Wallpaper);
+    lv_obj_set_width(lv_obj_get_child(wallpaper_choice, 0), 300);
+    lv_obj_set_width(lv_obj_get_child(wallpaper_choice, 1), 540);
+    dim_choice = choice_row(display_page, tr("自动降低亮度", "Dim after"), 240, Choice::Dim);
+    off_choice = choice_row(display_page, tr("自动熄背光", "Backlight off"), 308, Choice::Off);
+    usb_choice = choice_row(display_page, tr("外接电源时保持常亮", "Keep awake on USB power"), 376, Choice::Power);
+    display_note = text(display_page, "", 44, 462, 874, body, muted);
     for (auto *item : {brightness_slider, dim_choice, off_choice, usb_choice}) enable(item, false);
 
     auto *battery_page = sections[4];

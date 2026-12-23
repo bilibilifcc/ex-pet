@@ -49,10 +49,19 @@ add_executable(wifi_settings_test ../tests/wifi_settings_test.cpp third_party/cJ
 target_include_directories(wifi_settings_test PRIVATE ../common third_party)
 add_test(NAME wifi_settings COMMAND wifi_settings_test)
 add_executable(navigation_test ../tests/navigation_test.cpp ../common/app_manager.cpp
-    ../common/launcher.cpp ../common/app_icons.cpp)
+    ../common/launcher.cpp ../common/app_icons.cpp ../common/wallpaper.cpp)
 target_include_directories(navigation_test PRIVATE ../common)
 target_link_libraries(navigation_test PRIVATE lvgl::lvgl user32 gdi32)
 add_test(NAME navigation COMMAND navigation_test)
+add_executable(launcher_ui_test ../tests/launcher_ui_test.cpp ../common/app_ui.cpp
+    ../common/app_manager.cpp ../common/launcher.cpp ../common/wallpaper.cpp ../common/app_icons.cpp
+    ../common/apps/app_registry.cpp ../common/apps/settings_app.cpp ../common/apps/timing_app.cpp
+    ../common/pet_ui.cpp ../common/lyrics_ui.cpp ../common/clock_ui.cpp third_party/cJSON.c)
+target_compile_definitions(launcher_ui_test PRIVATE WIN32_LEAN_AND_MEAN)
+target_include_directories(launcher_ui_test PRIVATE . ../common third_party)
+target_link_libraries(launcher_ui_test PRIVATE lvgl::lvgl user32 gdi32)
+add_dependencies(launcher_ui_test lyrics_fonts)
+add_test(NAME launcher_ui COMMAND launcher_ui_test)
 add_executable(timing_test ../tests/timing_test.cpp)
 target_include_directories(timing_test PRIVATE ../common)
 add_test(NAME timing COMMAND timing_test)
@@ -62,4 +71,4 @@ target_include_directories(timing_ui_test PRIVATE . ../common third_party)
 target_link_libraries(timing_ui_test PRIVATE lvgl::lvgl user32 gdi32)
 add_dependencies(timing_ui_test lyrics_fonts)
 add_test(NAME timing_ui COMMAND timing_ui_test)
-set_tests_properties(navigation timing_ui PROPERTIES TIMEOUT 15)
+set_tests_properties(navigation launcher_ui timing_ui PROPERTIES TIMEOUT 15)

@@ -781,7 +781,7 @@ class Assistant : public QWidget {
             add("桌宠与语音",
                 QString("<h2>") + petName.toHtmlEscaped() + R"(</h2><p>在对话设置填入 API Key。点击桌宠展开对话，关闭锁定右下角后可拖动角色。右键打开菜单。</p><p>主动搭话不会打开窗口。连续两次搭话无人回应，会暂缓打扰。开启「回忆相关旧对话」后，手动聊天可额外发送最多三条相关用户原话给对话服务。允许屏幕截图后，主动搭话会把当前屏幕图像发给已配置的视觉模型。关闭该选项即停止发送。免打扰开始和结束相同时不限制时段。</p><p>本机 CPU 生成日语音频。填有设备地址时向歌词屏发送台词和语音，清空地址后使用电脑扬声器。设备音量可在屏幕「设置 → 系统 → 扬声器音量」调节，单句最长 40 秒。</p>)");
             add("Wi-Fi 文件",
-                R"(<h2>管理内存卡</h2><p>打开屏幕设置 → 文件管理，开启 10 分钟远程管理。在电脑的 Wi-Fi 文件窗口输入六位连接码，刷新目录。仅在可信局域网操作，传输未加密。</p><p>支持上传、下载、改名和删除。不能覆盖同名文件。旧版音乐目录仍可管理，屏幕已移除本地播放器。</p><p>请先备份原资源，替换字体或立绘后重启屏幕。USB 仅保留调试和烧录。缺少启动字体时使用读卡器恢复。</p>)");
+                R"(<h2>管理内存卡</h2><p>打开屏幕设置 → 文件管理，开启 10 分钟远程管理。在电脑的 Wi-Fi 文件窗口输入六位连接码，刷新目录。仅在可信局域网操作，传输未加密。</p><p>支持上传、下载、改名和删除。不能覆盖同名文件。旧版音乐目录仍可管理，屏幕已移除本地播放器。</p><p>选择“首页壁纸”上传 JPG、PNG 或 BMP，电脑会自动居中裁剪为 1280 × 452。上传后在屏幕“设置 → 显示与省电 → 首页壁纸”点选使用。</p><p>请先备份原资源，替换字体或立绘后重启屏幕。USB 仅保留调试和烧录。缺少启动字体时使用读卡器恢复。</p>)");
             add("版本记录",
                 R"(<h2>1.0.0　首个发布版本</h2><ul><li>C++ Qt 桌面界面，统一托盘、桌宠和歌词同步。</li><li>分层设置、即时保存和外接电源常亮。</li><li>低内存 CPU 语音与设备流式播放。</li><li>主动搭话保持原有窗口状态。</li><li>Wi-Fi 文件管理取代 USB 大容量存储。</li></ul>)");
         }
@@ -819,6 +819,7 @@ class Assistant : public QWidget {
         if (action == "upload" && !extra.contains("paths")) {
             auto paths = QFileDialog::getOpenFileNames(
                 &files, "上传文件", {},
+                dir == "wallpapers" ? "首页壁纸 (*.jpg *.jpeg *.png *.bmp)" :
                 dir == "musics" ? "音乐与歌词 (*.mp3 *.wav *.lrc *.json *.qrc)" : "所有文件 (*)");
             if (paths.isEmpty())
                 return;
@@ -838,6 +839,8 @@ class Assistant : public QWidget {
                 auto target = QInputDialog::getText(&files, "重命名", "新文件名", QLineEdit::Normal, name);
                 if (target.isEmpty() || target == name)
                     return;
+                if (dir == "wallpapers" && !target.endsWith(".bmp", Qt::CaseInsensitive))
+                    target += ".bmp";
                 extra.insert("target", target);
             } else if (action == "remove") {
                 if (QMessageBox::warning(&files, "删除文件", "从 SD 卡永久删除「" + name + "」？",
@@ -866,6 +869,7 @@ class Assistant : public QWidget {
             box->addLayout(bar);
             folder = new QComboBox;
             folder->addItem("桌宠", "pet");
+            folder->addItem("首页壁纸", "wallpapers");
             folder->addItem("字体", "fonts");
             folder->addItem("时钟", "clocks/nixie");
             folder->addItem("旧版音乐与歌词", "musics");
@@ -1339,6 +1343,7 @@ class Assistant : public QWidget {
         theme();
         showHelp();
         showFiles();
+        if (folder->findData("wallpapers") < 0) qFatal("wallpaper upload missing");
         QTimer::singleShot(1300, this, [this] {
             grab().save(root + "/.cache/native-home.png");
             chat.grab().save(root + "/.cache/native-chat.png");

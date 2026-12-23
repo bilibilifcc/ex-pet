@@ -1,6 +1,8 @@
 #include "bulk_wire.h"
+#include "wallpaper.h"
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <QImage>
 // Real loopback sockets and synthetic files. No device or personal data required.
 #include "link.h"
@@ -110,6 +112,9 @@ int main(int argc, char **argv) {
                     if (type == "music_abort")
                         aborted = true;
                     if (type == "music_begin") {
+                        if (data["folder"] == "wallpapers")
+                            check(data["name"] == "晨光.bmp" && data["size"].toInt() == wallpaper::bmp_size,
+                                  "wallpaper target");
                         digest = data["sha256"].toString();
                         uploaded.clear();
                     }
@@ -216,6 +221,38 @@ int main(int argc, char **argv) {
                   "compact cover must preserve every visible pixel");
             check(coverWire == cover.size() + 3 * int(bulk_wire::header), "compact cover overhead");
         }
+        const auto photo = tmp.filePath("晨光.png");
+        QImage portrait(1280, 1500, QImage::Format_RGB32);
+        portrait.fill(Qt::red);
+        for (int y = 524; y < 976; ++y)
+            std::fill_n(reinterpret_cast<QRgb *>(portrait.scanLine(y)), 1280, y < 750 ? qRgb(0,255,0) : qRgb(0,0,255));
+        check(portrait.save(photo), "wallpaper fixture");
+        Json wallpaperUpload{{"cmd", "upload"}, {"paths", Array{photo}}, {"folder", "wallpapers"}, {"pin", 123456}};
+        check(manage(address, wallpaperUpload, stop, notify)["event"] == "uploaded", "wallpaper upload");
+        auto converted = QImage::fromData(uploaded, "BMP");
+        check(converted.size() == QSize(1280, 452) && converted.pixelColor(0, 0) == Qt::green &&
+              converted.pixelColor(1279, 451) == Qt::blue && uploaded.mid(54, 3).toHex() == "ff0000",
+              "center crop and bottom-up BGR24");
+        // Decode the actual upload with the same reader as the board.
+        auto loadFrame = [&](const QByteArray &bmp) {
+            auto path = tmp.filePath("received.bmp");
+            QFile out(path);
+            check(out.open(QIODevice::WriteOnly) && out.write(bmp) == bmp.size(), "write wallpaper");
+            out.close();
+            FILE *file = nullptr;
+            check(!_wfopen_s(&file, path.toStdWString().c_str(), L"rb"), "open wallpaper");
+            auto pixels = std::make_unique<wallpaper::Frame>();
+            bool ok = pixels->read_bmp(file);
+            fclose(file);
+            if (ok) {
+                check((pixels->pixels[0][0] & 0x7E0) && (pixels->pixels[451][1279] & 31), "LCD orientation");
+                pixels->blur();
+            }
+            return ok;
+        };
+        check(loadFrame(uploaded) && !loadFrame(uploaded.chopped(1)), "LCD reader and short upload");
+        uploaded[28] = 32;
+        check(!loadFrame(uploaded), "unsupported wallpaper encoding");
         fprintf(stdout, "Cover transfer: %d bytes, download: %d requests\n", coverWire, downloads);
     } catch (QString error) {
         fprintf(stderr, "unexpected failure: %s\n", qPrintable(error));
