@@ -12,6 +12,7 @@
 #include "board_i2c.h"
 #include "clock_service.h"
 #include "clock_assets.h"
+#include "wallpaper_service.h"
 #include "pet_playback.h"
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
@@ -58,6 +59,7 @@ extern "C" void app_main(void) {
         medium = storage_load_font("lyrics_medium.ttf", &medium_size);
         nixie_assets = clock_assets_load();
     }
+    wallpaper_service_start();
     timing_service_start();
     bool ready = false;
     lvgl_port_lock(0);

@@ -26,14 +26,21 @@ void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions ac
     home = monochrome::screen(small);
     auto *status = lv_obj_create(home);
     lv_obj_remove_style_all(status);
-    lv_obj_set_size(status, LV_SIZE_CONTENT, 32);
+    lv_obj_set_size(status, LV_SIZE_CONTENT, 44);
+    lv_obj_set_style_pad_hor(status, 16, 0);
+    lv_obj_set_style_radius(status, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(status, lv_color_hex(0x08112A), 0);
+    lv_obj_set_style_bg_opa(status, 92, 0);
+    lv_obj_set_style_border_width(status, 1, 0);
+    lv_obj_set_style_border_color(status, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(status, 55, 0);
     lv_obj_set_flex_flow(status, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(status, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(status, 10, 0);
     lv_obj_remove_flag(status, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(status, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_align(status, LV_ALIGN_TOP_RIGHT, -36, 28);
-    wifi_icon = app_icon_create(status, AppIcon::WifiOff, 24, muted);
+    lv_obj_align(status, LV_ALIGN_TOP_RIGHT, -30, 22);
+    wifi_icon = app_icon_create(status, AppIcon::WifiOff, 24, 0xC4CEE0);
     battery_caption = text(status, "--%", 0, 0, 66, small);
     lv_obj_set_style_text_align(battery_caption, LV_TEXT_ALIGN_RIGHT, 0);
     auto *battery = lv_obj_create(status);
@@ -43,6 +50,7 @@ void app_ui_create(lv_obj_t *lyrics_screen, bool lyrics_ready, AppWifiActions ac
     lv_obj_remove_flag(battery, LV_OBJ_FLAG_SCROLLABLE);
     auto *shell = card(battery, 0, 1, 39, 22);
     lv_obj_set_style_radius(shell, 5, 0);
+    lv_obj_set_style_bg_opa(shell, 0, 0);
     lv_obj_set_style_border_color(shell, lv_color_hex(foreground), 0);
     auto *terminal = card(battery, 41, 7, 3, 10);
     lv_obj_set_style_radius(terminal, 1, 0);
@@ -73,7 +81,7 @@ void app_ui_update_wifi(const AppWifiState &state) {
     settings_app_update_wifi(state);
     if (!wifi_icon) return;
     app_icon_set(wifi_icon, state.connected || state.connecting ? AppIcon::Wifi : AppIcon::WifiOff, 24);
-    lv_obj_set_style_image_recolor(wifi_icon, lv_color_hex(state.connected ? foreground : muted), 0);
+    lv_obj_set_style_image_recolor(wifi_icon, lv_color_hex(state.connected ? 0xFFFFFF : 0xC4CEE0), 0);
     lv_obj_set_style_image_opa(wifi_icon, state.connecting ? LV_OPA_50 : LV_OPA_COVER, 0);
 }
 

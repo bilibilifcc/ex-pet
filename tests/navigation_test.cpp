@@ -58,7 +58,7 @@ int main() {
     auto *item = lv_obj_get_child(launcher, 0);
     auto *tile = lv_obj_get_child(item, 0);
     auto *name = lv_obj_get_child(item, 1);
-    CHECK(lv_obj_get_child_count(item) == 2 && lv_obj_get_width(tile) == 104 && lv_obj_get_height(tile) == 104);
+    CHECK(lv_obj_get_child_count(item) == 2 && lv_obj_get_width(tile) == wallpaper::tile_size && lv_obj_get_height(tile) == wallpaper::tile_size);
     CHECK(lv_obj_get_y(name) > lv_obj_get_y(tile) + lv_obj_get_height(tile));
     CHECK(lv_obj_get_child_count(home) == 1 && lv_obj_get_child_count(launcher) == 4);
     CHECK(lv_obj_get_scroll_right(launcher) == 0);

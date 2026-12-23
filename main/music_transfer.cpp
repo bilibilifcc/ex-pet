@@ -1,5 +1,7 @@
 #include "bulk_wire.h"
 #include "file_access.h"
+#include "wallpaper.h"
+#include "wallpaper_service.h"
 #include <dirent.h>
 #include <cerrno>
 #include "music_transfer.h"
@@ -62,12 +64,14 @@ bool number(const cJSON *obj, const char *key, size_t &value, size_t maximum) {
 // FATFS_FS_LOCK protects open files from rename/unlink.
 static_assert(CONFIG_FATFS_FS_LOCK >= 5, "Open SD files require FatFs locking");
 bool folder_ok(const std::string &folder) {
-    return folder == "musics" || folder == "fonts" || folder == "pet" || folder == "clocks/nixie";
+    return folder == "musics" || folder == "fonts" || folder == "pet" || folder == "wallpapers" || folder == "clocks/nixie";
 }
 bool allowed(const std::string &folder, const std::string &name) {
     if (folder == "musics") return name_valid(name);
     if (name.empty() || name.size() > 200 || name[0] == '.' || name.back() == '.' || name.back() == ' ') return false;
     for (unsigned char c : name) if (c < 32 || strchr("/\\:*?\"<>|", c)) return false;
+    if (folder == "wallpapers")
+        return name.size() > 4 && !strcasecmp(name.c_str() + name.size() - 4, ".bmp");
     return folder_ok(folder);
 }
 struct CardLease {
@@ -136,6 +140,7 @@ const char *manage(const cJSON *root, cJSON *out, const std::string &folder, std
     } else if (type == "file_remove") {
         if (unlink(path.c_str())) return "file_busy";
     } else return "unknown_type";
+    if (folder == "wallpapers") wallpaper_files_changed();
     return nullptr;
 }
 const char *append_chunk(Session &s, const uint8_t *data, size_t length) {
@@ -166,6 +171,7 @@ const char *receive(Session &s, const cJSON *root, cJSON *out, std::vector<uint8
         if (s.file) return "upload_active";
         std::string name = string(root, "name"), hash = string(root, "sha256"); size_t size;
         if (!allowed(folder, name) || !number(root, "size", size, 512 * 1024 * 1024) || !size || hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos) return "invalid_file";
+        if (folder == "wallpapers" && size != wallpaper::bmp_size) return "invalid_file";
         auto ext = name.substr(name.find_last_of('.') + 1);
         if (folder == "musics" && (ext == "lrc" || ext == "json") && size > 512 * 1024) return "lyrics_too_large";
         s.lease = storage_acquire(); if (!s.lease) return "sd_unavailable";
@@ -204,6 +210,7 @@ const char *receive(Session &s, const cJSON *root, cJSON *out, std::vector<uint8
         s.file = nullptr;
         struct stat info;
         if (!flushed || stat(s.destination.c_str(), &info) == 0 || rename(s.temporary.c_str(), s.destination.c_str())) { s.abort(); return "commit_failed"; }
+        if (s.destination.rfind("/sdcard/wallpapers/", 0) == 0) wallpaper_files_changed();
         s.temporary.clear(); s.abort();
         return nullptr;
     }
